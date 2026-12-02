@@ -1,0 +1,438 @@
+{
+  "schemaVersion": "4.0",
+  "product": "Celery",
+  "independentProject": true,
+  "binanceEndorsement": false,
+  "configurationStatus": "candidate; final model and implementation evidence must pass before freeze",
+  "skill": "/agent/celery/SKILL.md",
+  "deployment": "/deployment.json",
+  "requiredDeploymentSchema": 4,
+  "contracts": [
+    "usdt",
+    "celery",
+    "rules",
+    "nft",
+    "renderer",
+    "treasury",
+    "feeRouter",
+    "mint",
+    "invites",
+    "reforge",
+    "fusion",
+    "market",
+    "gate",
+    "registry",
+    "vrf",
+    "upgrade"
+  ],
+  "optionalContracts": [
+    "rulesState",
+    "factory",
+    "packs",
+    "settlementQueue",
+    "wheel",
+    "oracle",
+    "attributes",
+    "tasks",
+    "arena",
+    "season",
+    "battleRules",
+    "blacklistHook",
+    "ladderBook"
+  ],
+  "abi": "/agent/abis.json",
+  "abiKeys": [
+    "rules",
+    "rulesState",
+    "nft",
+    "attributes",
+    "renderer",
+    "celery",
+    "treasury",
+    "feeRouter",
+    "mint",
+    "tasks",
+    "invites",
+    "reforge",
+    "upgrade",
+    "fusion",
+    "market",
+    "factory",
+    "pool",
+    "wheel",
+    "oracle",
+    "random",
+    "settlementQueue",
+    "arena",
+    "season",
+    "battleRules",
+    "blacklistHook",
+    "ladderBook",
+    "usdt",
+    "aggregator",
+    "vrf",
+    "gate",
+    "registry"
+  ],
+  "cli": {
+    "repositoryPath": "protocol/scripts/agent.mjs",
+    "publicRepository": "https://github.com/celery-pub/celery-agent",
+    "usage": "node agent.mjs <inspect|work|prepare|receipt|plan|queue|advise> '<single JSON object>'",
+    "commands": [
+      "inspect",
+      "work",
+      "prepare",
+      "receipt",
+      "plan",
+      "queue",
+      "advise"
+    ],
+    "operationCount": 67,
+    "defaultBaseUrl": "http://127.0.0.1:5174",
+    "readPrepareOnly": true,
+    "acceptsPrivateKeys": false,
+    "siteBootstrap": {
+      "client": "/agent/celery/agent.mjs",
+      "package": "/agent/client-package.json",
+      "savePackageAs": "package.json",
+      "integrity": "/agent/celery/client-integrity.json",
+      "installArgv": [
+        "npm",
+        "install",
+        "--omit=dev",
+        "--ignore-scripts"
+      ],
+      "entrypoint": "node agent.mjs",
+      "requiresRepositoryAccess": false,
+      "requiresFoundry": false,
+      "optionalClients": {
+        "mcp-server.mjs": "/agent/celery/mcp-server.mjs"
+      }
+    },
+    "readOnlyPlanners": {
+      "plan": "ordered next actions with exact prepare inputs, honors a budget (default zero spend), dry-run through prepare",
+      "queue": "plan's snapshot expanded into an ordered to-do list: every step with exact prepare input, requires, worst-case cost; a suggestion not an authorization, receipt verified=true then replan after each step",
+      "advise": "fusion set completion plus upgrade/reforge expected value with explicit assumptions; arena lineups, probability/XP estimates and genes costs with assumptions, no cash ROI"
+    },
+    "mcp": {
+      "repositoryPath": "protocol/scripts/mcp-server.mjs",
+      "client": "/agent/celery/mcp-server.mjs",
+      "transport": "stdio JSON-RPC 2.0, newline-delimited; protocol 2025-06-18 (2025-03-26, 2024-11-05 negotiated)",
+      "entrypoint": "node mcp-server.mjs",
+      "requires": "agent.mjs, package.json and installed node_modules in the same directory",
+      "tools": [
+        "celery_inspect",
+        "celery_work",
+        "celery_prepare",
+        "celery_receipt",
+        "celery_plan",
+        "celery_queue",
+        "celery_advise",
+        "celery_operations"
+      ],
+      "env": {
+        "CELERY_BASE_URL": "pins the site; a different per-call baseUrl is refused"
+      },
+      "readPrepareOnly": true,
+      "acceptsPrivateKeys": false,
+      "reference": "/agent/celery/references/mcp.md"
+    }
+  },
+  "references": {
+    "security": "/agent/celery/references/security.md",
+    "randomness-and-odds": "/agent/celery/references/randomness-and-odds.md",
+    "playbook": "/agent/celery/references/playbook.md",
+    "gameplay": "/agent/celery/references/gameplay.md",
+    "operations": "/agent/celery/references/operations.json",
+    "state-machines": "/agent/celery/references/state-machines.json",
+    "economy": "/agent/celery/references/economy.json",
+    "recovery": "/agent/celery/references/recovery.json",
+    "binance": "/agent/celery/references/binance.json",
+    "local-simulation": "/agent/celery/references/local-simulation.json",
+    "mcp": "/agent/celery/references/mcp.md",
+    "quickstart": "/agent/celery/references/quickstart.md"
+  },
+  "randomness": "queued-block commits each request to a fixed future block. A funded keeper or any user can trigger settlement for the original player; wheel jobs are FIFO and other jobs may settle independently; direct finishes, refunds and rerolls are unavailable. Validators can influence the hash; a blocked wheel head, keeper or historical RPC outage can delay settlement. vrf is a compatibility alias for random.",
+  "transport": {
+    "relativeRPC": "Resolve deployment.rpcUrl against baseUrl origin; /rpc remains same-origin",
+    "snapshot": "read/simulate at fixed block; preserve reprepareInput across prerequisites",
+    "money": "decimal strings in selected asset raw units; BNB draws and BNB market purchases or offers carry native value in wei, while other operations send zero"
+  },
+  "networks": {
+    "56": "Official baw connection/settings/claim-status/address/preview/execute; actual requestId and required user/App confirmation; no mainnet validation claimed",
+    "31337": "Explicit localSimulation, private endpoints, test registry/signers and local queue keeper; no real Binance service."
+  },
+  "governance": {
+    "acceptOwnershipTargets": [
+      "nft",
+      "celery",
+      "treasury",
+      "mint"
+    ],
+    "rule": "All binding completed first; only recorded pendingOwner accepts; CLI does not nominate owners or execute transactions"
+  },
+  "verification": "receipt verified=true plus fresh inspect; hash alone is not success",
+  "mechanicsVersion": 4,
+  "configurationVersion": "balance-candidate-0.7",
+  "upgrade": {
+    "class": "Upgrade",
+    "inputCount": 3,
+    "sameQuality": true,
+    "samePosition": true,
+    "bindings": [
+      "nft.upgradeController",
+      "treasury.upgradeController"
+    ],
+    "fees": "feeByQuality(0..3), configured through upgradePolicy.feeByQualityRaw",
+    "feeHashScope": "upgradeFeesHash hashes only abi.encode(uint256[4] actualFees); it is not a hash of all mechanics",
+    "qualityOutcomes": "qualityOutcomes(sourceQuality): 9950 bps +1, 50 bps +2; capped at Diamond; Platinum is 10000 bps Diamond",
+    "targetQuality": "quote / request event: guaranteed minimum; ready / completed request: actual random quality",
+    "qualitySeedDomain": 28
+  },
+  "reforge": {
+    "positiveFeeMultiplierGetter": "POSITIVE_FEE_MULTIPLIER_BPS",
+    "factorDisplay": "BPS / 10000 as exact decimal (20000=2x; 25000=2.5x)",
+    "feeRule": "Positive-only multiplies the rounded affix base fee, not the battle base or protection surcharge. The first three protections are initially free and later items use the configurable growth schedule. Use the Reforge controller's live quote.",
+    "genes": {
+      "feeSlots": 2,
+      "feeSlotsNote": "Initial equivalent only; the GameRules battle base multiplier can change.",
+      "legacyRulesProtectionMultiplierBps": 20000,
+      "legacyRulesProtectionMultiplierNote": "This legacy GameRules quote multiplier is not charged by the Reforge controller; use quoteReforgeGenes or quoteUnifiedReforge.",
+      "maxShared": 5,
+      "maxSharedNote": "Initial limit; read rules.maxReforges for the live value.",
+      "masks": [
+        0,
+        1,
+        2
+      ],
+      "pKeeps": true
+    },
+    "unified": "requestUnifiedReforge rerolls unprotected affixes and battle attributes in one request and use; bits 0..2 affixes, 3 ATK, 4 DEF, 5 SPD, 6 element. Protecting one stat plus an existing affix or the element is valid and uses two items of the shared allowance. The current implementation accepts zero, one or all three protected stats, but rejects exactly two. At least one item must reroll. T growth is preserved."
+  },
+  "arena": {
+    "version": "arena-0.2",
+    "battleSpecVersion": 2,
+    "sigma": 600,
+    "bandPermille": 1120,
+    "resBonus": 40,
+    "roleBonus": 30,
+    "synCap": 80,
+    "kFactor": 24,
+    "kFirst": 36,
+    "firstGames": 10,
+    "handPoints": 300,
+    "ratingWindow": 100,
+    "xpInit": 1000,
+    "xpFloor": 600,
+    "xpCeiling": 3000,
+    "resetDivisor": 2,
+    "tierMinXp": [
+      600,
+      960,
+      1020,
+      1080
+    ],
+    "entryFeesRaw": [
+      "5000000000000000000",
+      "10000000000000000000",
+      "15000000000000000000",
+      "20000000000000000000"
+    ],
+    "minGames": 20,
+    "minDistinct": 10,
+    "minTierGames": 10,
+    "minTierDistinct": 6,
+    "minQualified": 20,
+    "lowGamesM": 10,
+    "pairCap": 3,
+    "winnerBps": 8000,
+    "drawBps": 4000,
+    "rewardCurve": 1,
+    "tierNames": [
+      "启程",
+      "竞锋",
+      "凌云",
+      "巅峰"
+    ],
+    "seasonLengthSeconds": 1209600,
+    "graceSeconds": 172800,
+    "challengeTtlSeconds": 86400,
+    "dailyCap": 20,
+    "excludedAccounts": [],
+    "sameTierOnly": true,
+    "maxActivePerPlayer": 1,
+    "promotionShieldGames": 0,
+    "seasonTierFloor": false,
+    "season": {
+      "poolMode": "PER_TIER",
+      "trees": "ONE_PER_TIER",
+      "proposerBondRaw": "500000000000000000000",
+      "challengeWindowSeconds": 172800,
+      "bountyBps": 10,
+      "bountyCapRaw": "2000000000000000000000"
+    },
+    "linearCurve": "floor(D/(n*(n+1)/2)) * (n-index)",
+    "exitsNeverActionHooked": true,
+    "entryOptIn": true,
+    "blacklist": "CELERY transfers only; credit settlement and NFT unlock remain available",
+    "seasonFiles": "/api/arena/seasons/{seasonId}/tiers/{tier}"
+  },
+  "recycle": {
+    "baseBps": 8000,
+    "lateBps": 5000,
+    "windowSeconds": 3600,
+    "startsAt": "DailyMint.resultReadyAt",
+    "earlyWindowDirectDrawsOnly": true,
+    "tradeLockedDuringWindow": true,
+    "upgradeOutputsEligible": true,
+    "upgradeOutputsEarlyWindow": false,
+    "scope": "Any unlocked live card may be recycled by its current owner, including an acquired card. Cards without a draw window use the later rate immediately; read previewRecycle for current rates.",
+    "bonuses": false
+  },
+  "agentWorkflow": {
+    "interface": "direct RPC + Celery CLI/MCP + official Binance Agentic Wallet; game UI is for human use",
+    "mainPath": [
+      "wallet-and-budget",
+      "inspect-and-recover",
+      "choose-draw-tier-and-quote",
+      "prepare-preview-authorized-execute",
+      "verify-draw-request",
+      "wait-for-automatic-draw-settlement",
+      "verify-minted-nfts",
+      "keep-or-authorized-recycle",
+      "complete-same-quality-eight-position-set",
+      "quote-and-fuse",
+      "choose-budgeted-wheel-or-further-card-building",
+      "report-and-update-remaining-budget"
+    ],
+    "quickstart": "/agent/celery/references/quickstart.md",
+    "defaultOptionalEntries": false,
+    "ladderStatus": "preview-only; experimental arena is not part of the main routine",
+    "wheelBranch": {
+      "requires": [
+        "deployed-wheel",
+        "explicit-stake",
+        "separate-celery-budget"
+      ],
+      "steps": [
+        "inspect-limits-outcome-table-and-randomness-mode",
+        "reuse-allowance-or-request-unlimited-gateway-approval-when-needed",
+        "verify-and-reprepare-spin",
+        "wallet-preview-and-authorized-execute",
+        "verify-request-then-inspect-automatic-settlement",
+        "inspect-status-3-and-update-remaining-budget"
+      ],
+      "autoRepeat": false,
+      "randomnessMode": "queued-block: fixed future block, keeper triggers automatic settlement; no refund",
+      "legacyAsyncSteps": [
+        "verify-spin-request",
+        "wait-for-randomness",
+        "finishSpin-or-eligible-timeout-cancelSpin",
+        "verify-payout-and-remaining-budget"
+      ]
+    },
+    "nftBranches": [
+      "keep",
+      "eligible-timed-recycle",
+      "same-quality-eight-position-fusion",
+      "affix-reforge",
+      "three-matching-card-upgrade",
+      "market-trade",
+      "inspect-battle-attributes-and-plan-future-ladder-lineup"
+    ],
+    "battleAttributes": {
+      "source": "NFT traits.genes; inspect.tokens[].genes",
+      "power": "P",
+      "weights": [
+        "wA",
+        "wD",
+        "wS"
+      ],
+      "weightTotal": 1000,
+      "display": "original on-chain integers; not percentage labels",
+      "elements": [
+        "Soil",
+        "Sun",
+        "Dew",
+        "Wind"
+      ],
+      "availability": "attributes are visible; main-site ladder entry is preview only"
+    }
+  },
+  "queuedDraw": {
+    "deploymentFlag": "drawMode=queued-draw",
+    "requiredContracts": [
+      "mint",
+      "random",
+      "settlementQueue"
+    ],
+    "maxCardsPerRequest": 8,
+    "recordWindowBlocks": 256,
+    "targetDelayBlocks": 1,
+    "mainPathReference": "/agent/celery/references/quickstart.md#queued-draws-chain-operations",
+    "automaticSettlement": true
+  },
+  "drawTiers": {
+    "tiers": [
+      {
+        "tier": 0,
+        "name": "Standard",
+        "regularUsdRaw": "400000000000000000",
+        "initialHoldThresholdCeleryRaw": "0",
+        "qualityWeights": [
+          6000,
+          2500,
+          1000,
+          400,
+          100
+        ]
+      },
+      {
+        "tier": 1,
+        "name": "Advanced",
+        "regularUsdRaw": "900000000000000000",
+        "initialHoldThresholdCeleryRaw": "1000000000000000000000",
+        "qualityWeights": [
+          2500,
+          4000,
+          2200,
+          1050,
+          250
+        ]
+      },
+      {
+        "tier": 2,
+        "name": "Premium",
+        "regularUsdRaw": "2000000000000000000",
+        "initialHoldThresholdCeleryRaw": "2000000000000000000000",
+        "qualityWeights": [
+          0,
+          2000,
+          4100,
+          3100,
+          800
+        ]
+      }
+    ],
+    "sharedDiscountsAndQuota": true,
+    "reference": "/agent/celery/references/economy.json",
+    "payment": "BNB",
+    "purchasedCredits": {
+      "asset": "CELERY",
+      "expires": "next UTC midnight",
+      "breaks": [
+        3,
+        7,
+        12
+      ],
+      "pricesRaw": [
+        "200000000000000000000",
+        "400000000000000000000",
+        "800000000000000000000",
+        "1600000000000000000000"
+      ],
+      "dailyPurchaseLimit": "none",
+      "note": "Each draw still pays BNB; inspect live prices."
+    }
+  }
+}

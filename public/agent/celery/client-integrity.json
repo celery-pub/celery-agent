@@ -1,0 +1,19 @@
+{
+  "algorithm": "sha256",
+  "files": {
+    "agent.mjs": "85db596e19a173376cae160cd2d3a1fb27387fc22e112d311820d3666d5ea1a1",
+    "package.json": "185c75f8e80779c9090b476405071f24fd33ba51337d7f9c910426ffba2d0dde",
+    "mcp-server.mjs": "0882057e6d5f488b63ab490c797f500d2da90345fda6e364a989202369ee2e23"
+  },
+  "sources": {
+    "agent.mjs": "/agent/celery/agent.mjs",
+    "package.json": "/agent/client-package.json",
+    "mcp-server.mjs": "/agent/celery/mcp-server.mjs"
+  },
+  "canonicalRepositorySource": "protocol/scripts/agent.mjs",
+  "note": "Digests detect mismatched files, not trust in an unknown deployment. Download agent.mjs and package.json (save the package response as package.json) from the same approved site; mcp-server.mjs is optional and only needed for the MCP server.",
+  "canonicalRepositorySources": {
+    "agent.mjs": "protocol/scripts/agent.mjs",
+    "mcp-server.mjs": "protocol/scripts/mcp-server.mjs"
+  }
+}
