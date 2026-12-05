@@ -8,48 +8,60 @@
   "deployment": "/deployment.json",
   "requiredDeploymentSchema": 4,
   "contracts": [
-    "usdt",
     "celery",
     "rules",
     "nft",
     "renderer",
     "treasury",
-    "feeRouter",
+    "gateway",
     "mint",
     "invites",
     "reforge",
     "fusion",
     "market",
-    "gate",
-    "registry",
     "vrf",
-    "upgrade"
+    "upgrade",
+    "gameplayRegistry",
+    "controllerGuard",
+    "random",
+    "settlementQueue"
   ],
   "optionalContracts": [
     "rulesState",
-    "factory",
-    "packs",
-    "settlementQueue",
+    "rulesEngine",
     "wheel",
     "oracle",
     "attributes",
+    "controllerManager",
+    "coreUpgradeManager",
     "tasks",
+    "vault",
     "arena",
+    "arenaRandom",
+    "arenaVrf",
     "season",
     "battleRules",
     "blacklistHook",
-    "ladderBook"
+    "ladderBook",
+    "gate",
+    "registry"
   ],
   "abi": "/agent/abis.json",
   "abiKeys": [
+    "coreUpgradeManager",
     "rules",
     "rulesState",
+    "rulesEngine",
     "nft",
+    "controllerManager",
+    "controllerGuard",
     "attributes",
     "renderer",
     "celery",
     "treasury",
-    "feeRouter",
+    "vault",
+    "gateway",
+    "gameplayRegistry",
     "mint",
     "tasks",
     "invites",
@@ -57,22 +69,21 @@
     "upgrade",
     "fusion",
     "market",
-    "factory",
-    "pool",
     "wheel",
     "oracle",
     "random",
+    "arenaRandom",
     "settlementQueue",
     "arena",
     "season",
     "battleRules",
     "blacklistHook",
     "ladderBook",
-    "usdt",
     "aggregator",
     "vrf",
     "gate",
-    "registry"
+    "registry",
+    "arenaVrf"
   ],
   "cli": {
     "repositoryPath": "protocol/scripts/agent.mjs",
@@ -87,7 +98,7 @@
       "queue",
       "advise"
     ],
-    "operationCount": 67,
+    "operationCount": 45,
     "defaultBaseUrl": "http://127.0.0.1:5174",
     "readPrepareOnly": true,
     "acceptsPrivateKeys": false,
@@ -131,7 +142,12 @@
         "celery_operations"
       ],
       "env": {
-        "CELERY_BASE_URL": "pins the site; a different per-call baseUrl is refused"
+        "CELERY_BASE_URL": "pins the site; a different per-call baseUrl is refused",
+        "CELERY_AGENT_DEPLOYMENT_FILE": "Path to a verified local deployment manifest (required in direct mode)",
+        "CELERY_AGENT_ABI_FILE": "Path to a verified compatible ABI manifest (required in direct mode)",
+        "CELERY_AGENT_RPC_URL": "Independent chain RPC URL (required in direct mode)",
+        "CELERY_AGENT_DOCS_DIR": "Optional local public/agent/celery directory for offline resources",
+        "CELERY_AGENT_DOCS_URL": "Optional trusted static mirror of public/agent/"
       },
       "readPrepareOnly": true,
       "acceptsPrivateKeys": false,
@@ -156,7 +172,8 @@
   "transport": {
     "relativeRPC": "Resolve deployment.rpcUrl against baseUrl origin; /rpc remains same-origin",
     "snapshot": "read/simulate at fixed block; preserve reprepareInput across prerequisites",
-    "money": "decimal strings in selected asset raw units; BNB draws and BNB market purchases or offers carry native value in wei, while other operations send zero"
+    "money": "decimal strings in selected asset raw units; BNB draws and BNB market purchases or offers carry native value in wei, while other operations send zero",
+    "directRPC": "Set CELERY_AGENT_DEPLOYMENT_FILE, CELERY_AGENT_ABI_FILE and CELERY_AGENT_RPC_URL; omit baseUrl and CELERY_BASE_URL. A reviewed deployment snapshot, compatible ABI and an independent RPC replace the game site; validate live bindings and refresh the snapshot after changes."
   },
   "networks": {
     "56": "Official baw connection/settings/claim-status/address/preview/execute; actual requestId and required user/App confirmation; no mainnet validation claimed",
@@ -167,7 +184,12 @@
       "nft",
       "celery",
       "treasury",
-      "mint"
+      "vault",
+      "mint",
+      "rules",
+      "oracle",
+      "random",
+      "gate"
     ],
     "rule": "All binding completed first; only recorded pendingOwner accepts; CLI does not nominate owners or execute transactions"
   },
@@ -196,15 +218,9 @@
     "genes": {
       "feeSlots": 2,
       "feeSlotsNote": "Initial equivalent only; the GameRules battle base multiplier can change.",
-      "legacyRulesProtectionMultiplierBps": 20000,
-      "legacyRulesProtectionMultiplierNote": "This legacy GameRules quote multiplier is not charged by the Reforge controller; use quoteReforgeGenes or quoteUnifiedReforge.",
       "maxShared": 5,
       "maxSharedNote": "Initial limit; read rules.maxReforges for the live value.",
-      "masks": [
-        0,
-        1,
-        2
-      ],
+      "protection": "Use the unified seven-bit mask described below; there is no separate genes reforge request.",
       "pKeeps": true
     },
     "unified": "requestUnifiedReforge rerolls unprotected affixes and battle attributes in one request and use; bits 0..2 affixes, 3 ATK, 4 DEF, 5 SPD, 6 element. Protecting one stat plus an existing affix or the element is valid and uses two items of the shared allowance. The current implementation accepts zero, one or all three protected stats, but rejects exactly two. At least one item must reroll. T growth is preserved."
@@ -323,19 +339,13 @@
         "inspect-status-3-and-update-remaining-budget"
       ],
       "autoRepeat": false,
-      "randomnessMode": "queued-block: fixed future block, keeper triggers automatic settlement; no refund",
-      "legacyAsyncSteps": [
-        "verify-spin-request",
-        "wait-for-randomness",
-        "finishSpin-or-eligible-timeout-cancelSpin",
-        "verify-payout-and-remaining-budget"
-      ]
+      "randomnessMode": "queued-block: fixed future block, keeper triggers automatic settlement; no refund"
     },
     "nftBranches": [
       "keep",
       "eligible-timed-recycle",
       "same-quality-eight-position-fusion",
-      "affix-reforge",
+      "unified-reforge",
       "three-matching-card-upgrade",
       "market-trade",
       "inspect-battle-attributes-and-plan-future-ladder-lineup"
@@ -434,5 +444,6 @@
       "dailyPurchaseLimit": "none",
       "note": "Each draw still pays BNB; inspect live prices."
     }
-  }
+  },
+  "staticDocumentation": "https://celery-pub.github.io/celery-agent/public/agent/"
 }

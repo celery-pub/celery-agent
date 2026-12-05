@@ -1,9 +1,9 @@
 {
   "algorithm": "sha256",
   "files": {
-    "agent.mjs": "85db596e19a173376cae160cd2d3a1fb27387fc22e112d311820d3666d5ea1a1",
+    "agent.mjs": "78d9683828415bf947dde28c7140a13e929b91d72c0b5ca669fd70d04e646457",
     "package.json": "185c75f8e80779c9090b476405071f24fd33ba51337d7f9c910426ffba2d0dde",
-    "mcp-server.mjs": "0882057e6d5f488b63ab490c797f500d2da90345fda6e364a989202369ee2e23"
+    "mcp-server.mjs": "c4d6c308a7bd38c11e3d4821d3f2cf2a1b4a603405ef63d5535eb9a83cf95d9f"
   },
   "sources": {
     "agent.mjs": "/agent/celery/agent.mjs",

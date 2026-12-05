@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Celery Agent documentation and direct-chain access.">
+  <title>Celery Agent documentation</title>
+  <style>
+    :root{color-scheme:light;--ink:#193b2c;--muted:#5e7668;--line:#dce7da;--paper:#fffef8;--accent:#c9ed62}
+    *{box-sizing:border-box}body{margin:0;background:#f3f7eb;color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+    header{padding:32px max(24px,calc((100vw - 1200px)/2));background:#193b2c;color:#fff}
+    header p{margin:.4rem 0 0;color:#d9eacb}header a{color:#d6f58b}h1{font-size:clamp(1.7rem,4vw,2.6rem);margin:0}
+    main{max-width:1248px;margin:auto;padding:24px;display:grid;grid-template-columns:240px minmax(0,1fr);gap:20px}
+    nav,article{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:20px}
+    nav h2{font-size:.78rem;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin:0 0 12px}
+    nav a{display:block;padding:9px 12px;border-radius:8px;color:var(--ink);text-decoration:none}
+    nav a[aria-current=page]{background:var(--accent);font-weight:700}nav a:hover{background:#eaf4cf}
+    article{min-width:0}article header{display:flex;justify-content:space-between;align-items:center;gap:15px;padding:0;background:transparent;color:var(--ink)}
+    article h2{margin:0;font-size:1.25rem}article a{color:#275e40}.hint{color:var(--muted);font-size:.92rem}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;margin:20px 0 0}
+    @media(max-width:720px){main{grid-template-columns:1fr;padding:14px}nav{overflow:auto;padding:10px}nav #navigation{display:flex;gap:4px}nav h2{display:none}nav a{white-space:nowrap}article header{align-items:flex-start;flex-direction:column}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Celery Agent</h1>
+    <p>Static documentation for direct-chain gameplay. <a href="https://github.com/celery-pub/celery-agent">Public repository</a></p>
+  </header>
+  <main>
+    <nav aria-label="Documentation"><h2>Documentation</h2><div id="navigation"></div></nav>
+    <article>
+      <header><h2 id="title">Agent skill</h2><a id="raw" href="celery/SKILL.md">Open raw document</a></header>
+      <p class="hint">Rules and balances can change. Read the deployed contracts before preparing a transaction.</p>
+      <pre id="document" aria-live="polite">Loading documentation…</pre>
+      <noscript><p>Open <a href="celery/SKILL.md">the Agent skill</a> or the public repository to read the static files.</p></noscript>
+    </article>
+  </main>
+  <script>
+    const docs = [
+      ["skill", "Agent skill", "celery/SKILL.md"], ["quickstart", "Quick start", "celery/references/quickstart.md"],
+      ["gameplay", "Gameplay", "celery/references/gameplay.md"], ["playbook", "Playbook", "celery/references/playbook.md"],
+      ["operations", "Operations", "celery/references/operations.json"], ["security", "Security", "celery/references/security.md"],
+      ["randomness", "Randomness and odds", "celery/references/randomness-and-odds.md"], ["mcp", "MCP setup", "celery/references/mcp.md"],
+      ["economy", "Economy", "celery/references/economy.json"], ["recovery", "Recovery", "celery/references/recovery.json"],
+      ["states", "State machines", "celery/references/state-machines.json"], ["binance", "Binance wallet", "celery/references/binance.json"],
+      ["local", "Local simulation", "celery/references/local-simulation.json"], ["manifest", "Manifest", "manifest.json"],
+    ];
+    const nav = document.querySelector("#navigation"), content = document.querySelector("#document");
+    for (const [id, title] of docs) {
+      const link = document.createElement("a"); link.href = `?doc=${id}`; link.textContent = title;
+      link.dataset.doc = id; nav.append(link);
+    }
+    const selected = docs.find(([id]) => id === new URLSearchParams(location.search).get("doc")) || docs[0];
+    document.querySelector("#title").textContent = selected[1];
+    document.querySelector("#raw").href = selected[2];
+    nav.querySelector(`[data-doc="${selected[0]}"]`).setAttribute("aria-current", "page");
+    fetch(selected[2]).then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.text();
+    }).then((text) => { content.textContent = text; }).catch(() => {
+      content.textContent = "This document could not be loaded. Open its raw file or the public repository.";
+    });
+  </script>
+</body>
+</html>

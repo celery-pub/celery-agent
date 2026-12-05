@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Standalone site client: read/simulate/prepare only. No signer or repository imports.
+// Standalone chain client: read/simulate/prepare only. No signer or repository imports.
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 import {
   createPublicClient,
   http,
@@ -21,13 +22,12 @@ import {
 
 export const DEFAULT_BASE_URL = "http://127.0.0.1:5174";
 export const CONTRACT_KEYS = [
-  "usdt",
   "celery",
   "rules",
   "nft",
   "renderer",
   "treasury",
-  "feeRouter",
+  "gateway",
   "mint",
   "invites",
   "reforge",
@@ -37,19 +37,24 @@ export const CONTRACT_KEYS = [
   "registry",
   "vrf",
   "upgrade",
+  "controllerGuard",
 ];
-export const OPTIONAL_CONTRACT_KEYS = ["rulesState", "factory", "packs", "settlementQueue", "wheel", "oracle", "attributes", "tasks", "arena", "season", "battleRules", "blacklistHook", "ladderBook"];
+// Identity metadata is optional for ordinary gameplay; the task reads its live adapter.
+const GAME_CONTRACT_KEYS = CONTRACT_KEYS.filter((key) => key !== "gate" && key !== "registry");
+export const OPTIONAL_CONTRACT_KEYS = ["rulesState", "rulesEngine", "settlementQueue", "wheel", "oracle", "attributes", "controllerManager", "coreUpgradeManager", "tasks", "vault", "gameplayRegistry", "arena", "arenaRandom", "arenaVrf", "season", "battleRules", "blacklistHook", "ladderBook"];
 const REGISTRY = "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F";
 const MAX = (1n << 256n) - 1n;
 const definition = (required, optional = []) => ({ required, optional });
 export const OPERATIONS = {
-  approveToken: definition(["asset", "spender", "amountUnits"], ["pool"]),
+  approveToken: definition(["asset", "spender", "amountUnits"]),
   approveNft: definition(["tokenId"], ["approved"]),
   forceReleaseExternalLock: definition(["tokenId"]),
   claimTask: definition(["task"]),
   claimTasks: definition(["taskIds"], ["expectedDay"]),
   buyDrawCredits: definition(["creditQuantity"], ["expectedDay", "maxFeeUnits"]),
   registerInviteCode: definition(["parentCode"]),
+  claimInviteCredits: definition([]),
+  syncInvitee: definition(["player"]),
   requestMint: definition(
     ["roundId", "quantity"],
     [
@@ -63,63 +68,14 @@ export const OPERATIONS = {
       "maxIterations",
     ],
   ),
-  requestMintPayment: definition(
-    ["roundId", "quantity", "mode"],
-    [
-      "expectedDay",
-      "expectedRoundVersion",
-      "expectedWorkNonce",
-      "proofNonce",
-      "challenge",
-      "maxFeeWei",
-      "valueWei",
-      "maxCeleryFeeUnits",
-      "maxIterations",
-    ],
-  ),
-  requestMintPaymentWithInvite: definition(
-    ["roundId", "quantity", "mode", "parentCode"],
-    [
-      "expectedDay",
-      "expectedRoundVersion",
-      "expectedWorkNonce",
-      "proofNonce",
-      "challenge",
-      "maxFeeWei",
-      "valueWei",
-      "maxCeleryFeeUnits",
-      "maxIterations",
-    ],
-  ),
-  openPacks: definition(["requestIds", "quantities"]),
-  recordPacks: definition(["requestIds"]),
-  claimMint: definition(["requestId"]),
-  refundMint: definition(["requestId"]),
-  requestReforge: definition(
-    ["tokenId", "mask"],
-    ["expectedRevision", "maxFeeUnits"],
-  ),
-  requestReforgeMode: definition(
-    ["tokenId", "mask", "positiveOnly"],
-    ["expectedRevision", "maxFeeUnits"],
-  ),
   requestUnifiedReforge: definition(["tokenId", "mask", "positiveOnly"], ["expectedRevision", "maxFeeUnits"]),
-  finishReforge: definition(["requestId"]),
-  refundReforge: definition(["requestId"]),
   requestUpgrade: definition(
     ["tokenIds"],
     ["expectedRevisions", "maxFeeUnits"],
   ),
-  finishUpgrade: definition(["requestId"]),
-  refundUpgrade: definition(["requestId"]),
   requestTierUpgrade: definition(["tokenIds"], ["expectedRevisions", "maxFeeUnits"]),
-  finishTierUpgrade: definition(["requestId"]),
-  refundTierUpgrade: definition(["requestId"]),
-  merge: definition(["tokenIds", "minOutUnits"], ["expectedRevisions"]),
   recycle: definition(["tokenId", "minOutUnits"], ["expectedRevision"]),
   requestMerge: definition(["tokenIds", "minOutUnits"], ["expectedRevisions"]),
-  finishMerge: definition(["requestId"]),
-  cancelMerge: definition(["requestId"]),
   list: definition(
     ["tokenId", "asset", "priceUnits", "expiry"],
     ["expectedRevision"],
@@ -138,35 +94,8 @@ export const OPERATIONS = {
     ["expectedRevision"],
   ),
   acceptOffer: definition(["offerId"]),
-  cancelOffer: definition(["offerId"]),
+  cancelOffer: definition(["offerId"], ["marketAddress"]),
   transfer: definition(["tokenId", "to"], ["expectedRevision"]),
-  createPoolAndAdd: definition([
-    "feeBps",
-    "celDesiredUnits",
-    "usdtDesiredUnits",
-    "minLPUnits",
-    "deadline",
-  ]),
-  addLiquidity: definition([
-    "pool",
-    "celDesiredUnits",
-    "usdtDesiredUnits",
-    "minCELUnits",
-    "minUSDTUnits",
-    "minLPUnits",
-    "deadline",
-  ]),
-  removeLiquidity: definition([
-    "pool",
-    "sharesUnits",
-    "minCELUnits",
-    "minUSDTUnits",
-    "deadline",
-  ]),
-  swapExactIn: definition(
-    ["pool", "tokenIn", "amountInUnits", "minOutUnits", "deadline"],
-    ["maxFeeUnits"],
-  ),
   createRound: definition(["start", "end", "supply", "walletLimit", "weights"], ["packTier"]),
   updateRound: definition([
     "roundId",
@@ -181,11 +110,9 @@ export const OPERATIONS = {
   acceptOwnership: definition(["module"]),
   spin: definition(["stakeUnits"], ["minBaseRewardUnits"]),
   spinBatch: definition(["stakeUnits", "count"], ["minBaseRewardUnits"]),
-  finishSpin: definition(["requestId"]),
-  cancelSpin: definition(["requestId"]),
   retryDrawReward: definition(["requestId"]),
   claimNative: definition([], ["to"]),
-  claimRouterNative: definition([], ["to"]),
+  claimGatewayNative: definition([], ["to"]),
   setArenaLockApproval: definition(["approved"]),
   createChallenge: definition(["tokenIds"], ["expectedRevisions", "expiry", "opponent", "expectedTier", "maxFeeUnits"]),
   acceptChallenge: definition(["challengeId", "tokenIds"], ["expectedRevisions", "expectedTier", "maxFeeUnits"]),
@@ -198,13 +125,11 @@ export const OPERATIONS = {
   finalizeSeason: definition(["seasonId", "tier"]),
   claimSeasonReward: definition(["seasonId", "tier", "index", "xp"], ["player", "proof"]),
   donateSeasonPool: definition(["tier", "amountUnits"]),
-  requestReforgeGenes: definition(["tokenId", "gmask"], ["expectedRevision", "maxFeeUnits"]),
 };
 // Read-only planning commands (no signing, no state change).
 export const PLANNERS = ["plan", "queue", "advise"];
 const ARENA_OPERATIONS = new Set(["setArenaLockApproval", "createChallenge", "acceptChallenge", "cancelChallenge", "settleMatch", "refundMatch", "claimCredit", "proposeSeasonRoot", "challengeSeasonRoot", "finalizeSeason", "claimSeasonReward", "donateSeasonPool"]);
-const DRAW_OPERATIONS = new Set(["requestMint", "requestMintPayment", "requestMintPaymentWithInvite"]);
-const INSTANT_RANDOM_OPERATIONS = new Set(["requestMint", "requestMintPayment", "requestMintPaymentWithInvite", "requestReforge", "requestReforgeMode", "requestReforgeGenes", "requestUnifiedReforge", "requestUpgrade", "requestTierUpgrade", "requestMerge", "spin", "spinBatch"]);
+const QUEUED_OPERATIONS = new Set(["requestMint", "requestUnifiedReforge", "requestUpgrade", "requestTierUpgrade", "requestMerge", "spin", "spinBatch"]);
 const BAW_MAX_GAS_LIMIT = 15_000_000n;
 
 /** Estimates are advisory snapshots; never put a gasLimit in a wallet preview without user authorization. */
@@ -227,8 +152,7 @@ export async function stepGasEstimate(ctx, step, op) {
   }
   if (estimate <= 0n) return { status: "unavailable", blockNumber: ctx.blockNumber, gasPriceWei: price,
     reason: "RPC returned an invalid gas estimate." };
-  const queuedEntry = step.method === op && ((ctx.queuedRandomness && INSTANT_RANDOM_OPERATIONS.has(op))
-    || (ctx.queuedDraw && DRAW_OPERATIONS.has(op)));
+  const queuedEntry = step.method === op && QUEUED_OPERATIONS.has(op);
   const candidate = queuedEntry ? (estimate * 120n + 99n) / 100n + 50_000n : null;
   const recommended = candidate !== null && candidate <= BAW_MAX_GAS_LIMIT ? candidate : null;
   return { status: "estimated", blockNumber: ctx.blockNumber, estimateGasUnits: estimate,
@@ -244,17 +168,12 @@ export async function stepGasEstimate(ctx, step, op) {
 const BLACKLIST_ERROR = { type: "error", name: "Blacklisted", inputs: [{ name: "account", type: "address" }] };
 // ENTRY points that an owner-set, lockable ActionHook may guard (exits are never hookable).
 const HOOKED = new Set([
-  "createChallenge", "acceptChallenge", "donateSeasonPool", "requestReforgeGenes", "requestUnifiedReforge",
+  "createChallenge", "acceptChallenge", "donateSeasonPool", "requestUnifiedReforge",
   "claimTask", "claimTasks",
   "registerInviteCode",
   "requestMint",
-  "requestMintPayment",
-  "requestMintPaymentWithInvite",
-  "requestReforge",
-  "requestReforgeMode",
   "requestUpgrade",
   "requestTierUpgrade",
-  "merge",
   "recycle",
   "requestMerge",
   "list",
@@ -262,9 +181,6 @@ const HOOKED = new Set([
   "buyBatch",
   "makeOffer",
   "acceptOffer",
-  "createPoolAndAdd",
-  "addLiquidity",
-  "swapExactIn",
   "transfer",
   "spin",
   "spinBatch",
@@ -309,35 +225,14 @@ const offer = (v) =>
     "active",
   ]);
 // `fee` / `bnbFee` are BNB wei (USD-priced ordinary draws converted by the on-chain oracle, rounded up).
-const mintQuote = (v) => struct(v, ["day", "slots", "fee", "nonce", "version"]);
-const paymentQuote = (v) =>
-  struct(v, [
-    "day",
-    "slots",
-    "bnbFee",
-    "celeryFee",
-    "nonce",
-    "version",
-    "extraMask",
-  ]);
-const referralQuote = (v) =>
-  struct(v, [
-    "gross",
-    "userOutput",
-    "inviter",
-    "referralAmount",
-    "paid",
-    "burned",
-  ]);
+const mintQuote = (v) => {
+  const q = struct(v, ["day", "slots", "usdFee", "bnbFee", "price", "priceRound", "priceUpdatedAt", "nonce", "version"]);
+  return { ...q, fee: q.bnbFee };
+};
 const mergeDetails = (v) =>
   struct(v, [
     "base",
-    "gross",
     "userOutput",
-    "inviter",
-    "referralAmount",
-    "paid",
-    "burned",
     "scores",
     "counts",
     "bonuses",
@@ -356,20 +251,12 @@ function tierMainHash(ctx,n,sourceTier) {
   return keccak256(encodeAbiParameters([traits,{type:"uint8"},{type:"uint32"},{type:"uint64"}],
     [{...n.traits,setTier:Number(sourceTier)},Number(n.rerollsUsed),Number(n.genesChangedAt ?? 0),BigInt(n.recycleUntil ?? 0)]));
 }
-async function referralRates(ctx, blockNumber = ctx.blockNumber) {
-  const [bonusBps, shareBps, dailyCapBps] = await Promise.all(
-    ["REFERRAL_BONUS_BPS", "REFERRAL_SHARE_BPS", "REFERRAL_DAILY_CAP_BPS"].map(
-      (name) => ctx.read("invites", name, [], ctx.addresses.invites, blockNumber),
-    ),
-  );
-  return { bonusBps, shareBps, dailyCapBps };
-}
 const TASK_NAMES = [
   "check-in",
   "successful base draw",
-  "holding five NFTs",
+  "holding NFTs",
   "successful fusion",
-  "three completed reforges",
+  "completed reforges",
   "Twitter share (self-attested)",
   "completed Upgrade",
 ];
@@ -388,20 +275,22 @@ const taskDescription = (task) => ({
           : "Completed action recorded by the on-chain controller",
 });
 async function taskEligibility(ctx, day, state) {
-  const [progress, balance] = await Promise.all([
+  const [progress, balance, taskThresholds] = await Promise.all([
     ctx.read("mint", "taskProgress", [ctx.from, day]),
     ctx.read("nft", "balanceOf", [ctx.from]),
+    ctx.read("rules", "taskThresholds", [day]),
   ]);
+  const [hold, reforges, listings, spins] = taskThresholds.map(Number);
   const legacy = TASK_NAMES.map((_, task) => {
     const claimed = (Number(state.taskMask) & (1 << task)) !== 0;
     const conditionMet = task === 0 || task === 5 || (task === 2
-      ? BigInt(balance) >= 5n
+      ? BigInt(balance) >= BigInt(hold)
       : (Number(progress) & (1 << task)) !== 0);
-    return { ...taskDescription(task), claimed, eligible: !claimed && conditionMet };
+    return { ...taskDescription(task), ...(task === 2 ? { name: `holding ${hold} NFTs` } : task === 4 ? { name: `${reforges} completed reforges` } : {}), claimed, eligible: !claimed && conditionMet };
   });
   if (!ctx.tasks) return legacy;
   const counts = await ctx.read("tasks", "taskCounts", [ctx.from, day]).catch(() => null);
-  if (counts) legacy[4].progress = { completed: Number(counts[0]), required: 3 };
+  if (counts) legacy[4].progress = { completed: Number(counts[0]), required: reforges };
   const count = Number(await ctx.read("tasks", "taskCount"));
   must(Number.isInteger(count) && count >= 7 && count <= 39, "TASKS", "Invalid task registry size");
   const extra = await Promise.all(Array.from({ length: count - 7 }, async (_, index) => {
@@ -417,7 +306,7 @@ async function taskEligibility(ctx, day, state) {
     return { task, name: item.name, description: item.description, claimed: state.claimed, eligible: state.eligible,
       enabled: item.enabled, startsDay: item.startsDay, countsForAllowance: item.countsForAllowance,
       verifier: item.verifier, verifierCodeHash: item.codeHash, selfAttested,
-      ...(builtIn && counts ? { progress: { completed: Number(counts[task === 7 ? 1 : 2]), required: task === 7 ? 3 : 5 } } : {}),
+      ...(builtIn && counts ? { progress: { completed: Number(counts[task === 7 ? 1 : 2]), required: task === 7 ? listings : spins } } : {}),
       verification: builtIn ? "Completed actions are recorded by the bound on-chain market or wheel" : selfAttested ? "Self-attested; the chain does not verify external actions" : "Eligibility is reported by an owner-registered verifier; review its code and authority" };
   }));
   const agentStatus = await ctx.read("tasks", "taskStatus", [ctx.from, day, 39]).catch(() => null);
@@ -555,15 +444,10 @@ export function validateInput(command, input) {
       "fusionRequestIds",
       "wheelRequestIds",
       "offerIds",
+      "marketAddress",
       "cursor",
-      "packCursor",
-      "packLimit",
       "limit",
       "scope",
-      "pools",
-      "poolActivity",
-      "poolCursor",
-      "referralBaseUnits",
       "matchIds",
     ],
     plan: [
@@ -607,7 +491,6 @@ export function validateInput(command, input) {
       "quantity",
       "startNonce",
       "maxIterations",
-      "mode",
     ],
     prepare: [
       "baseUrl",
@@ -640,52 +523,41 @@ export function validateInput(command, input) {
       raw(input.budget[k], `budget.${k}`);
     }
   }
-  for (const k of ["from", "to", "pool", "opponent", "account", "player"])
+  for (const k of ["from", "to", "opponent", "account", "player", "marketAddress"])
     if (input[k] !== undefined) address(input[k], k);
-  for (const k of ["asset", "tokenIn"])
+  for (const k of ["asset"])
     if (input[k] !== undefined) {
       const marketAsset = k === "asset" && ["list", "buy", "buyBatch", "makeOffer"].includes(input.operation);
+      const vaultAsset = k === "asset" && input.operation === "withdraw";
       must(
-        (marketAsset ? ["bnb", "celery"] : ["usdt", "celery"]).includes(input[k]),
+        (marketAsset || vaultAsset ? ["bnb", "celery"] : ["celery"]).includes(input[k]),
         "INPUT",
-        `${k} must be ${marketAsset ? "bnb or celery" : "usdt or celery"}`,
+        `${k} must be ${marketAsset || vaultAsset ? "bnb or celery" : "celery"}`,
       );
     }
   if (input.spender !== undefined)
     must(
-      ["feeRouter", "treasury", "tasks", "market", "wheel", "factory", "pool"].includes(input.spender),
+      ["gateway", "treasury", "tasks", "market", "wheel"].includes(input.spender),
       "INPUT",
-      "spender must be feeRouter, treasury, tasks, market, wheel, factory or pool",
+      "spender must be gateway, treasury, tasks, market or wheel",
     );
   if (input.operation === "approveToken" && input.spender === "market")
     must(input.asset === "celery", "INPUT", "Market only accepts a CELERY approval; BNB needs no approval");
   if (input.operation === "approveToken" && input.spender === "tasks")
     must(input.asset === "celery", "INPUT", "Tasks only accepts CELERY approvals");
-  if (input.operation === "approveToken" && input.spender === "feeRouter")
+  if (input.operation === "approveToken" && input.spender === "gateway")
     must(input.asset === "celery", "INPUT", "Celery Gateway only accepts CELERY approvals");
   if (input.operation === "approveToken" && input.spender === "wheel")
     must(input.asset === "celery", "INPUT", "Wheel only accepts CELERY approvals");
   if (input.module !== undefined)
     must(
-      ["rules", "oracle", "random", "nft", "celery", "treasury", "mint"].includes(input.module),
+      ["coreUpgradeManager", "rules", "oracle", "random", "nft", "celery", "treasury", "vault", "mint", "gate"].includes(input.module),
       "INPUT",
-      "Ownership target must be rules, oracle, random, nft, celery, treasury or mint",
-    );
-  if (input.spender === "pool")
-    must(
-      input.pool !== undefined,
-      "INPUT",
-      "pool address is required for spender=pool",
-    );
-  else if (input.operation === "approveToken")
-    must(
-      input.pool === undefined,
-      "INPUT",
-      "pool is only valid with spender=pool",
+      "Ownership target must be coreUpgradeManager, rules, oracle, random, nft, celery, treasury, vault, mint or gate",
     );
   const bits = {
     challengeId: 256, matchId: 256, seasonId: 32, index: 32, count: 32, xp: 32,
-    tier: 8, expectedTier: 8, gmask: 8,
+    tier: 8, expectedTier: 8,
     roundId: 32,
     quantity: 32,
     creditQuantity: 256,
@@ -700,20 +572,15 @@ export function validateInput(command, input) {
     requestId: 256,
     offerId: 256,
     mask: 8,
-    mode: 8,
     packTier: 8,
     task: 8,
-    feeBps: 16,
     start: 64,
     end: 64,
     expiry: 64,
     deadline: 64,
     supply: 32,
     walletLimit: 32,
-    packCursor: 256,
-    packLimit: 8,
     cursor: 256,
-    poolCursor: 256,
     limit: 8,
     confirmations: 16,
     maxIterations: 32,
@@ -732,7 +599,7 @@ export function validateInput(command, input) {
       k,
       ["priceUnits", "expectedPriceUnits"].includes(k) ? 128 : 256,
     );
-  for (const k of ["approved", "paused", "positiveOnly", "confirmMismatch", "poolActivity", "includeAttributes", "includeFeeSources"])
+  for (const k of ["approved", "paused", "positiveOnly", "confirmMismatch", "includeAttributes", "includeFeeSources"])
     if (input[k] !== undefined)
       must(typeof input[k] === "boolean", "INPUT", `${k} must be boolean`);
   for (const k of [
@@ -752,13 +619,10 @@ export function validateInput(command, input) {
     "expectedOrderNonces",
     "expectedPricesUnits",
     "weights",
-    "pools",
   ])
     if (input[k] !== undefined) {
       array(input[k], k, k === "requestIds" ? 64 : k === "taskIds" ? 40 : 50).forEach((v) =>
-        k === "pools"
-          ? address(v, k)
-          : k === "expectedPricesUnits"
+        k === "expectedPricesUnits"
             ? raw(v, k, 128)
             : uint(v, k, k === "weights" ? 16 : k === "taskIds" ? 8 : 256),
       );
@@ -781,18 +645,8 @@ export function validateInput(command, input) {
           `${k} requires positive IDs`,
         );
     }
-  if (input.packLimit !== undefined) must(Number(input.packLimit) >= 1 && Number(input.packLimit) <= 100, "INPUT", "packLimit must be 1..100");
   if (input.includeAttributes) must(Array.isArray(input.tokenIds) && input.tokenIds.length > 0 && input.tokenIds.length <= 20,
     "INPUT", "includeAttributes requires 1..20 explicitly selected tokenIds");
-  if (input.poolActivity) must(Array.isArray(input.pools) && input.pools.length > 0 && input.pools.length <= 5,
-    "INPUT", "poolActivity requires 1..5 explicitly selected pools");
-  if (input.poolActivity) must(new Set(input.pools.map((pool) => pool.toLowerCase())).size === input.pools.length,
-    "INPUT", "poolActivity pools must be distinct");
-  if (["openPacks", "recordPacks"].includes(input.operation)) {
-    const ids = input.requestIds;
-    must(Array.isArray(ids) && ids.length > 0 && ids.length <= (input.operation === "openPacks" ? 8 : 64) && ids.every((id) => BigInt(id) > 0n) && new Set(ids.map((id) => String(BigInt(id)))).size === ids.length, "INPUT", "requestIds must be distinct positive IDs within the batch limit");
-    if (input.operation === "openPacks") must(Array.isArray(input.quantities) && input.quantities.length === ids.length && input.quantities.every((q) => BigInt(q) > 0n && BigInt(q) <= 8n) && input.quantities.reduce((n, q) => n + BigInt(q), 0n) <= 8n, "INPUT", "Open 1..8 packs total, one positive quantity per request ID");
-  }
   if (input.tokenIds)
     must(
       new Set(input.tokenIds.map(String)).size === input.tokenIds.length,
@@ -801,8 +655,7 @@ export function validateInput(command, input) {
     );
   for (const k of ["tier", "expectedTier"])
     if (input[k] !== undefined) must(Number(input[k]) < 4, "INPUT", `${k} must be 0..3`);
-  if (input.gmask !== undefined) must(Number(input.gmask) <= 2, "GMASK", "gmask must be 0, 1 or 2");
-  if (input.maxFeeUnits !== undefined && (ARENA_OPERATIONS.has(input.operation) || input.operation === "requestReforgeGenes"))
+  if (input.maxFeeUnits !== undefined && ARENA_OPERATIONS.has(input.operation))
     must(BigInt(input.maxFeeUnits) > 0n, "INPUT", "maxFeeUnits must be positive");
   if (input.source !== undefined) must(["arena", "season"].includes(input.source), "INPUT", "source must be arena or season");
   const bytes32 = (v) => typeof v === "string" && /^0x[\da-fA-F]{64}$/.test(v);
@@ -841,13 +694,9 @@ export function validateInput(command, input) {
     );
   if (input.scope === "owned")
     must(input.from !== undefined, "INPUT", "owned scope requires from");
-  if (input.referralBaseUnits !== undefined)
-    must(input.from !== undefined, "INPUT", "referralBaseUnits requires from");
   if (
     command === "work" ||
-    ["requestMint", "requestMintPayment", "requestMintPaymentWithInvite"].includes(
-      input.operation,
-    )
+    input.operation === "requestMint"
   ) {
     must(
       input.roundId !== undefined && input.quantity !== undefined,
@@ -858,15 +707,9 @@ export function validateInput(command, input) {
     must(
       BigInt(input.quantity) >= 1n && BigInt(input.quantity) <= maxQuantity,
       "INPUT",
-      `quantity must be 1..${maxQuantity} for this payment mode`,
+      `quantity must be 1..${maxQuantity}`,
     );
   }
-  if (input.mode !== undefined)
-    must(
-      Number(input.mode) === 0,
-      "INPUT",
-      "draw mode must be 0 (BNB); CELERY buys separate daily credits",
-    );
   if (command === "prepare") {
     for (const k of OPERATIONS[input.operation].required)
       must(
@@ -893,15 +736,9 @@ export function validateInput(command, input) {
       must(BigInt(input.stakeUnits) > 0n, "INPUT", "stakeUnits must be positive raw CELERY units");
     if (input.operation === "spinBatch")
       must(BigInt(input.count) >= 2n && BigInt(input.count) <= 100n, "INPUT", "count must be 2..100");
-    if (["requestReforge", "requestReforgeMode"].includes(input.operation))
-      must(
-        BigInt(input.mask) < 8n,
-        "INPUT",
-        "mask must select only the three possible affix slots",
-      );
     if (input.operation === "requestUnifiedReforge")
       must(BigInt(input.mask) < 128n, "INPUT", "Unified mask uses bits 0..6 only");
-    if (["merge", "requestMerge"].includes(input.operation))
+    if (input.operation === "requestMerge")
       must(
         input.tokenIds.length === 8,
         "INPUT",
@@ -961,12 +798,6 @@ export function validateInput(command, input) {
   ])
     if (input[k] !== undefined)
       must(BigInt(input[k]) > 0n, "INPUT", `${k} must be positive`);
-  if (input.feeBps !== undefined)
-    must(
-      BigInt(input.feeBps) <= 9998n,
-      "INPUT",
-      "LP fee must be 0..9998bps; official fee is additional 1bp",
-    );
   if (input.maxSteps !== undefined) uint(input.maxSteps, "maxSteps");
   if (input.limit !== undefined)
     must(BigInt(input.limit) <= 50n, "INPUT", "limit must be 1..50");
@@ -992,12 +823,6 @@ export function validateInput(command, input) {
         /^0x[\da-fA-F]{64}$/.test(input.parentCode),
       "INPUT",
       "parentCode must be bytes32; use explicit zero bytes32 to register as a root",
-    );
-  if (command === "work" && input.parentCode !== undefined)
-    must(
-      input.mode !== undefined,
-      "INPUT",
-      "parentCode needs an explicit mode: it only applies to requestMintPaymentWithInvite, so pass mode 0",
     );
   if (command === "receipt") {
     must(
@@ -1069,32 +894,52 @@ async function fetchJSON(location) {
   must(r.ok, "HTTP", `HTTP ${r.status} loading ${location}`);
   return r.json();
 }
+
+// A reviewed deployment snapshot and public ABI can be used without the game site.
+// All three settings are explicit so a stale or incomplete configuration cannot
+// silently change the source of a transaction plan.
+async function directSource(input) {
+  const values = [process.env.CELERY_AGENT_DEPLOYMENT_FILE, process.env.CELERY_AGENT_ABI_FILE, process.env.CELERY_AGENT_RPC_URL];
+  if (!values.some(Boolean)) return null;
+  must(values.every(Boolean), "DIRECT_CONFIG", "Set CELERY_AGENT_DEPLOYMENT_FILE, CELERY_AGENT_ABI_FILE and CELERY_AGENT_RPC_URL together");
+  must(input.baseUrl === undefined, "DIRECT_CONFIG", "Do not provide baseUrl when direct RPC mode is configured");
+  const [deployment, manifest] = await Promise.all(values.slice(0, 2).map(async (path) => {
+    try { return JSON.parse(await readFile(path, "utf8")); }
+    catch { throw new AgentError("DIRECT_CONFIG", "Cannot read a configured deployment or ABI JSON file"); }
+  }));
+  return { deployment, manifest, rpcUrl: url(values[2], "CELERY_AGENT_RPC_URL").href };
+}
+
 export async function loadContext(input) {
+  const direct = await directSource(input);
   const baseUrl = input.baseUrl || DEFAULT_BASE_URL;
-  const deployment = await fetchJSON(
-    new URL("/deployment.json", url(baseUrl, "baseUrl")),
-  );
-  const { base, rpc, chainId } = deploymentTransport(deployment, baseUrl);
+  const deployment = direct?.deployment ?? await fetchJSON(new URL("/deployment.json", url(baseUrl, "baseUrl")));
+  const { base, rpc, chainId } = deploymentTransport(direct ? { ...deployment, rpcUrl: direct.rpcUrl } : deployment, baseUrl);
   must(
     deployment.mechanicsVersion === 4,
     "MECHANICS",
     "Expected mechanicsVersion4 for battle ladder and genes; historic mechanicsVersion3 is analysis-only",
   );
-  const manifest = await fetchJSON(new URL("/agent/abis.json", base));
+  const manifest = direct?.manifest ?? await fetchJSON(new URL("/agent/abis.json", base));
   const abis = manifest.abis || manifest;
+  must(deployment.fusionRandom === true, "DEPLOYMENT", "Expected queued random fusion");
   for (const key of Object.keys(abis))
     if (Array.isArray(abis[key]) && !abis[key].some((f) => f.type === "error" && f.name === "Blacklisted"))
       abis[key] = [...abis[key], BLACKLIST_ERROR];
-  for (const k of [...CONTRACT_KEYS, "pool"])
+  for (const k of GAME_CONTRACT_KEYS)
     must(
       Array.isArray(abis[k]),
       "ABI",
-      `Missing public ABI ${k}; refresh the site's ABI export`,
+      `Missing public ABI ${k}; refresh the ABI for this deployment`,
     );
   for (const [k, name, n] of [
+    ["celery", "isMinter", 1],
+    ["nft", "controllerGuard", 0],
+    ["nft", "CONTROLLER_GUARD_CODEHASH", 0],
+    ["controllerGuard", "nft", 0],
     ["mint", "requestMint", 7],
     ["mint", "quoteMint", 3],
-    ["mint", "createPackRound", 6],
+    ["mint", "createRound", 6],
     ["mint", "packPricing", 1],
     ["mint", "ordinaryPriceBps", 0],
     ["mint", "requestRulesVersion", 1],
@@ -1109,19 +954,20 @@ export async function loadContext(input) {
     ["upgrade", "feeDistributionBps", 0],
     ["reforge", "requestFeePolicyVersion", 1],
     ["upgrade", "requestFeePolicyVersion", 1],
-    ["feeRouter", "currentFeePolicy", 1],
-    ["feeRouter", "feePolicyAt", 2],
-    ["feeRouter", "treasury", 0],
-    ["feeRouter", "celery", 0],
-    ["feeRouter", "implementation", 0],
-    ["feeRouter", "wheelFeeReserve", 1],
-    ["feeRouter", "wheelFundingDeferred", 1],
-    ["feeRouter", "currentNativeFeePolicy", 1],
-    ["feeRouter", "nativeFeePolicyAt", 2],
-    ["feeRouter", "nativeClaimable", 1],
-    ["feeRouter", "totalNativeClaimable", 0],
-    ["feeRouter", "claimNative", 1],
-    ["treasury", "feeRouter", 0],
+    ["gateway", "currentFeePolicy", 1],
+    ["gateway", "feePolicyAt", 2],
+    ["gateway", "treasury", 0],
+    ["gateway", "gameplayRegistry", 0],
+    ["gateway", "celery", 0],
+    ["gateway", "implementation", 0],
+    ["gateway", "wheelFeeReserve", 1],
+    ["gateway", "wheelFundingDeferred", 1],
+    ["gateway", "currentNativeFeePolicy", 1],
+    ["gateway", "nativeFeePolicyAt", 2],
+    ["gateway", "nativeClaimable", 1],
+    ["gateway", "totalNativeClaimable", 0],
+    ["gateway", "claimNative", 1],
+    ["treasury", "gateway", 0],
     ["treasury", "mintNativeFeePolicy", 1],
     ["treasury", "routedNative", 1],
     ["treasury", "routedWheel", 2],
@@ -1137,9 +983,6 @@ export async function loadContext(input) {
     ["market", "makeOfferWithMaxFee", 6],
     ["market", "listingFee", 1],
     ["market", "offerFee", 1],
-    ["mint", "requestMintPayment", 9],
-    ["invites", "requestMintPaymentWithInvite", 10],
-    ["mint", "quoteMintPayment", 4],
     ["mint", "taskProgress", 2],
     ["mint", "extraDayState", 2],
     ["mint", "extraAllowance", 2],
@@ -1149,51 +992,34 @@ export async function loadContext(input) {
     ["reforge", "quoteUnifiedReforge", 3],
     ["reforge", "freeProtectionCount", 0],
     ["reforge", "protectionGrowthBps", 0],
-    ["reforge", "requestReforgeGenes", 4],
-    ["reforge", "quoteReforgeGenes", 2],
-    ["rules", "quoteReforgeGenes", 3],
-    ["rules", "rerollGenes", 5],
-    ["nft", "genesOf", 1],
-    ["nft", "genesChangedAtOf", 1],
+    ["rules", "quoteReforgeBases", 2],
+    ["nft", "getToken", 1],
     ["nft", "externalLockApprovals", 2], ["nft", "setExternalLockApproval", 2], ["nft", "externalLockOf", 1], ["nft", "forceReleaseExternalLock", 1],
-    ["reforge", "requestReforge", 4],
-    ["reforge", "requestReforgeMode", 5],
-    ["reforge", "quoteReforgeMode", 3],
     ["reforge", "POSITIVE_FEE_MULTIPLIER_BPS", 0],
     ["upgrade", "requestUpgrade", 3],
     ["upgrade", "quoteUpgrade", 1],
     ["upgrade", "finishUpgrade", 1],
-    ["upgrade", "refundUpgrade", 1],
     ["upgrade", "feeByQuality", 1],
     ["upgrade", "requestTierUpgrade", 3],
     ["upgrade", "quoteTierUpgrade", 1],
     ["upgrade", "getTierRequest", 1],
     ["upgrade", "finishTierUpgrade", 1],
-    ["upgrade", "refundTierUpgrade", 1],
     ["upgrade", "tierSuccessBps", 1],
-    ["fusion", "merge", 3],
     ["fusion", "recycle", 3],
     ["fusion", "previewRecycle", 1],
     ["nft", "isTransferLocked", 1],
     ["fusion", "previewMergeDetails", 1],
-    ["invites", "previewReferral", 2],
     ["invites", "registerInviteCode", 1],
     ["invites", "codeFor", 1],
     ["invites", "inviteCode", 1],
     ["invites", "inviterOf", 1],
     ["invites", "codeOwner", 1],
-    ["invites", "dailyOwnOutput", 2],
-    ["invites", "dailyReferralPaid", 2],
-    ["invites", "dailyReferralBurned", 2],
-    ["invites", "REFERRAL_BONUS_BPS", 0],
-    ["invites", "REFERRAL_SHARE_BPS", 0],
-    ["invites", "REFERRAL_DAILY_CAP_BPS", 0],
+    ["invites", "drawsAtBinding", 1], ["invites", "isQualified", 1],
+    ["invites", "qualifiedInvites", 1], ["invites", "pendingCredits", 1], ["invites", "claimedCredits", 1],
+    ["invites", "groupSize", 0], ["invites", "creditsPerGroup", 0], ["invites", "groupProgress", 1],
+    ["invites", "claimAllCredits", 0], ["invites", "syncInvitee", 1], ["mint", "completedDraws", 1],
     ["fusion", "totalBaseOutput", 0],
-    ["invites", "totalReferralPaid", 0],
-    ["invites", "totalReferralBurned", 0],
     ["market", "buy", 5],
-    ["factory", "createPoolAndAdd", 5],
-    ["pool", "swapExactIn", 4],
     ["treasury", "claimNative", 1],
     ["treasury", "claimableNative", 1],
   ])
@@ -1205,25 +1031,30 @@ export async function loadContext(input) {
       "ABI",
       `Stale ABI: ${k}.${name}/${n}`,
     );
-  for (const [key, name, count] of [["feeRouter", "FeeDistributed", 8], ["feeRouter", "WheelFeeReserved", 3],
-    ["feeRouter", "WheelFeeFunded", 3], ["feeRouter", "WheelFeeFundingDeferred", 3],
-    ["feeRouter", "CeleryPaymentRouted", 3], ["feeRouter", "NativePaymentRouted", 4], ["feeRouter", "WheelSweepRouted", 1],
+  for (const [key, name, count] of [["gateway", "FeeDistributed", 8], ["gateway", "WheelFeeReserved", 3],
+    ["gateway", "WheelFeeFunded", 3], ["gateway", "WheelFeeFundingDeferred", 3],
+    ["gateway", "CeleryPaymentRouted", 3], ["gateway", "NativePaymentRouted", 4], ["gateway", "WheelSweepRouted", 1],
     ["treasury", "DirectGameFeeRecorded", 7], ["treasury", "FeeReleased", 4],
-    ["feeRouter", "NativeFeeDistributed", 8], ["feeRouter", "NativeClaimed", 3]])
+    ["gateway", "NativeFeeDistributed", 8], ["gateway", "NativeClaimed", 3]])
     must(abis[key].some((f) => f.type === "event" && f.name === name && f.inputs.length === count),
       "ABI", `Stale ABI: ${key}.${name} event`);
+  const guardEventFields = [["role", "uint8", true], ["target", "address", true], ["proposer", "address", true],
+    ["codeHash", "bytes32", false], ["readyAt", "uint64", false]];
+  must(abis.controllerGuard.some((event) => event.type === "event" && event.name === "ControllerProposalSet" &&
+    !event.anonymous && Array.isArray(event.inputs) && event.inputs.length === guardEventFields.length &&
+    guardEventFields.every(([name, type, indexed], i) => event.inputs[i].name === name &&
+      event.inputs[i].type === type && Boolean(event.inputs[i].indexed) === indexed)),
+    "ABI", "Stale ABI: controllerGuard.ControllerProposalSet event");
   if (deployment.wheel != null) must(abis.wheel?.some((f) => f.type === "event" && f.name === "DrawRewardCalculated" && f.inputs.length === 6),
     "ABI", "Stale ABI: wheel.DrawRewardCalculated event");
   if (deployment.wheel != null) for (const name of ["DrawRewardDelivered", "DrawRewardDeferred"])
     must(abis.wheel.some((f) => f.type === "event" && f.name === name), "ABI", `Stale ABI: wheel.${name} event`);
-  if (deployment.fusionRandom === true)
-    for (const [name, n] of [["requestMerge", 3], ["finishMerge", 1], ["cancelMerge", 1], ["previewMergeRange", 1], ["getRequest", 1]])
-      must(abis.fusion.some((f) => f.type === "function" && f.name === name && f.inputs.length === n), "ABI", `Stale random fusion ABI: ${name}/${n}`);
+  for (const [name, n] of [["requestMerge", 3], ["finishMerge", 1], ["previewMergeRange", 1], ["getRequest", 1]])
+    must(abis.fusion.some((f) => f.type === "function" && f.name === name && f.inputs.length === n), "ABI", `Stale random fusion ABI: ${name}/${n}`);
   if (deployment.wheel !== undefined && deployment.wheel !== null)
     for (const [name, n] of [
       ["spin", 1],
       ["finishSpin", 1],
-      ["cancelSpin", 1],
       ["getRequest", 1],
       ["minStake", 0],
       ["maxBet", 0],
@@ -1242,9 +1073,7 @@ export async function loadContext(input) {
       ["retryDrawReward", 1],
       ["preview", 1],
       ["table", 0],
-      ["multiplierFor", 1],
       ["feeBps", 0],
-      ["REFUND_DELAY", 0],
     ])
       must(
         Array.isArray(abis.wheel) &&
@@ -1259,7 +1088,7 @@ export async function loadContext(input) {
   const tokenFields =
     abis.nft.find((f) => f.type === "function" && f.name === "getToken")
       ?.outputs?.[0]?.components || [];
-  for (const [field, type] of [["attackMultiplierBps", "uint16"], ["defenseMultiplierBps", "uint16"], ["speedMultiplierBps", "uint16"], ["battleAttackOffset", "int16"], ["battleDefenseOffset", "int16"], ["battleSpeedOffset", "int16"], ["tierChangedAt", "uint32"], ["upgradeLocked", "bool"], ["reforgeGenes", "bool"], ["externalLocked", "bool"], ["lockedAt", "uint40"], ["genesChangedAt", "uint32"], ["recycleUntil", "uint64"]])
+  for (const [field, type] of [["attackMultiplierBps", "uint16"], ["defenseMultiplierBps", "uint16"], ["speedMultiplierBps", "uint16"], ["battleAttackOffset", "int16"], ["battleDefenseOffset", "int16"], ["battleSpeedOffset", "int16"], ["tierChangedAt", "uint32"], ["upgradeLocked", "bool"], ["reforgeLocked", "bool"], ["externalLocked", "bool"], ["lockedAt", "uint40"], ["genesChangedAt", "uint32"], ["recycleUntil", "uint64"]])
     must(tokenFields.some((f) => f.name === field && f.type === type), "ABI", `Stale TokenState ABI: ${field} ${type} required`);
   must(tokenFields[1]?.name === "recycleUntil" && tokenFields.slice(-10).map((f) => f.name).join(",") === "externalLocked,lockedAt,genesChangedAt,attackMultiplierBps,defenseMultiplierBps,speedMultiplierBps,tierChangedAt,battleAttackOffset,battleDefenseOffset,battleSpeedOffset" &&
     tokenFields.find((f) => f.name === "traits")?.components?.some((f) => f.name === "genes" && f.type === "uint64"), "ABI", "Stale mechanicsVersion4 TokenState/Traits layout");
@@ -1276,10 +1105,8 @@ export async function loadContext(input) {
     ]) must(abis[key].some((f) => f.type === "function" && f.name === name && f.inputs.length === n), "ABI", `Stale arena ABI: ${key}.${name}/${n}`);
   }
   for (const [key, field, type] of [
-    ["mint", "celeryFee", "uint256"],
     ["mint", "extraMask", "uint8"],
     ["reforge", "positiveOnly", "bool"],
-    ["reforge", "genesMode", "bool"],
     ["reforge", "beforeGenes", "uint64"],
     ["upgrade", "lockKeys", "bytes32[3]"],
     ["upgrade", "lockedRevisions", "uint256[3]"],
@@ -1290,9 +1117,8 @@ export async function loadContext(input) {
       "ABI",
       `Stale ABI: ${key} request ${field}`,
     );
-  if (deployment.fusionRandom === true)
-    for (const [field, type] of [["estimate", "uint256"], ["seed", "uint256"], ["tokenIds", "uint256[8]"], ["lockKeys", "bytes32[8]"], ["lockedRevisions", "uint256[8]"]])
-      must(requestFields("fusion").some((f) => f.name === field && f.type === type), "ABI", `Stale random fusion request ${field}`);
+  for (const [field, type] of [["estimate", "uint256"], ["seed", "uint256"], ["tokenIds", "uint256[8]"], ["lockKeys", "bytes32[8]"], ["lockedRevisions", "uint256[8]"]])
+    must(requestFields("fusion").some((f) => f.name === field && f.type === type), "ABI", `Stale random fusion request ${field}`);
   const affix =
     requestFields("reforge").find((f) => f.name === "beforeAffixes")
       ?.components || [];
@@ -1303,26 +1129,17 @@ export async function loadContext(input) {
     "Stale affix ABI: signed bps and absolute required",
   );
   const addresses = Object.fromEntries(
-    CONTRACT_KEYS.map((k) => [k, address(deployment[k], `deployment.${k}`)]),
+    GAME_CONTRACT_KEYS.map((k) => [k, address(deployment[k], `deployment.${k}`)]),
   );
-  const instantRandomness = deployment.randomnessMode === "instant-block";
-  const queuedRandomness = deployment.randomnessMode === "queued-block";
-  const storedPacks = deployment.drawMode === "stored-packs";
-  const queuedDraw = deployment.drawMode === "queued-draw";
-  if (queuedDraw) {
-    must(deployment.random && Array.isArray(abis.random), "DEPLOYMENT", "Queued draws require the random-source ABI");
-    if (same(address(deployment.random, "deployment.random"), addresses.vrf)) abis.vrf = abis.random;
-  }
-  if (storedPacks) {
-    must(deployment.packs && deployment.random && Array.isArray(abis.packs) && Array.isArray(abis.random), "DEPLOYMENT", "Stored packs require the inventory and random-source ABIs");
-    if (same(address(deployment.random, "deployment.random"), addresses.vrf)) abis.vrf = abis.random;
-  }
-  if (instantRandomness || queuedRandomness)
-    must(same(address(deployment.random, "deployment.random"), addresses.vrf), "DEPLOYMENT", "Random source differs from coordinator");
-  if (queuedRandomness || queuedDraw) must(deployment.settlementQueue && Array.isArray(abis.settlementQueue), "DEPLOYMENT", "Queued settlement requires its queue address and ABI");
+  must(deployment.randomnessMode === "queued-block" && deployment.drawMode === "queued-draw",
+    "DEPLOYMENT", "Expected future-block queued draws and gameplay");
+  must(deployment.random && Array.isArray(abis.random), "DEPLOYMENT", "Queued draws require the random-source ABI");
+  if (same(address(deployment.random, "deployment.random"), addresses.vrf)) abis.vrf = abis.random;
+  must(same(address(deployment.random, "deployment.random"), addresses.vrf), "DEPLOYMENT", "Random source differs from coordinator");
+  must(deployment.settlementQueue && Array.isArray(abis.settlementQueue), "DEPLOYMENT", "Queued settlement requires its queue address and ABI");
   must(
     new Set(Object.values(addresses).map((a) => a.toLowerCase())).size ===
-      CONTRACT_KEYS.length,
+      GAME_CONTRACT_KEYS.length,
     "DEPLOYMENT",
     "Contract addresses must be distinct",
   );
@@ -1330,14 +1147,17 @@ export async function loadContext(input) {
     if (deployment[key] == null) continue;
     must(Array.isArray(abis[key]), "ABI", `Missing public ABI ${key}`);
     addresses[key] = address(deployment[key], `deployment.${key}`);
+    must(!same(addresses[key], zeroAddress), "DEPLOYMENT", `Optional ${key} address cannot be zero`);
     must(new Set(Object.values(addresses).map((a) => a.toLowerCase())).size === Object.keys(addresses).length,
       "DEPLOYMENT", "Optional contract address must differ from every other contract");
   }
-  if (storedPacks || queuedDraw) {
-    addresses.random = address(deployment.random, "deployment.random");
-    must(same(addresses.random, addresses.vrf) || !Object.entries(addresses).some(([key, value]) => key !== "random" && same(value, addresses.random)),
-      "DEPLOYMENT", "Pack random source must differ from other contracts");
+  for (const key of ["gate", "registry"]) {
+    try {
+      const value = address(deployment[key], `deployment.${key}`);
+      if (!same(value, zeroAddress) && !Object.values(addresses).some((item) => same(item, value))) addresses[key] = value;
+    } catch { /* Missing identity metadata never blocks an ordinary action. */ }
   }
+  addresses.random = address(deployment.random, "deployment.random");
   const client = createPublicClient({
     // Reads and simulations can survive a transient connection loss by repeating
     // the same RPC request. The caller's block pin and transaction preparation stay intact.
@@ -1351,29 +1171,57 @@ export async function loadContext(input) {
   const block = await client.getBlock();
   must(typeof block.hash === "string" && /^0x[0-9a-f]{64}$/i.test(block.hash),
     "SNAPSHOT", "RPC did not provide a hash for the selected block");
+  must(deployment.gameplayHistory == null || (typeof deployment.gameplayHistory === "object" && !Array.isArray(deployment.gameplayHistory)),
+    "DEPLOYMENT", "Invalid gameplay history");
+  if (deployment.gameplayHistory) must(Object.keys(deployment.gameplayHistory).every((role) => ["reforge", "upgrade", "fusion"].includes(role)),
+    "DEPLOYMENT", "Unknown gameplay history role");
+  must(deployment.vaultHistory == null || Array.isArray(deployment.vaultHistory), "DEPLOYMENT", "Invalid vault history");
+  must(deployment.marketHistory == null || Array.isArray(deployment.marketHistory), "DEPLOYMENT", "Invalid market history");
+  must(deployment.randomHistory == null || Array.isArray(deployment.randomHistory), "DEPLOYMENT", "Invalid random history");
+  const historicalGameplay = ["reforge", "upgrade", "fusion"].flatMap((role) => {
+    const history = deployment.gameplayHistory?.[role] ?? [];
+    must(Array.isArray(history), "DEPLOYMENT", `Invalid ${role} history`);
+    return history.map((item) => ({ role, address: address(item, `deployment.gameplayHistory.${role}`) }));
+  }).concat((deployment.vaultHistory ?? []).map((item) => ({ role: "vault", address: address(item, "deployment.vaultHistory") })));
+  const historicalMarkets = (deployment.marketHistory ?? []).map((item) => ({ role: "market", address: address(item, "deployment.marketHistory") }));
+  const historicalRandom = (deployment.randomHistory ?? []).map((item) => ({ role: "random", address: address(item, "deployment.randomHistory") }));
+  const seenRandom = new Set([addresses.random.toLowerCase()]);
+  for (const item of historicalRandom) {
+    must(!seenRandom.has(item.address.toLowerCase()), "DEPLOYMENT", "Random history repeats the current or a prior source");
+    seenRandom.add(item.address.toLowerCase());
+  }
+  const seenMarkets = new Set([addresses.market.toLowerCase()]);
+  for (const item of historicalMarkets) {
+    must(!seenMarkets.has(item.address.toLowerCase()), "DEPLOYMENT", "Market history repeats the current or a prior market");
+    seenMarkets.add(item.address.toLowerCase());
+  }
+  const owners = new Map(Object.entries(addresses).map(([role, item]) => [item.toLowerCase(), role]));
+  for (const item of [...historicalGameplay, ...historicalMarkets, ...historicalRandom]) {
+    must(!same(item.address, zeroAddress), "DEPLOYMENT", "Historical contract address cannot be zero");
+    const previous = owners.get(item.address.toLowerCase());
+    must(!previous || previous === item.role, "DEPLOYMENT", "Historical contract address has another role");
+    owners.set(item.address.toLowerCase(), item.role);
+  }
   const ctx = {
     client,
     abis,
     addresses,
+    marketHistory: historicalMarkets.map((item) => item.address),
+    randomHistory: historicalRandom.map((item) => item.address),
+    historicalGameplay: historicalGameplay.filter((item) => !addresses[item.role] || !same(item.address, addresses[item.role])),
     chainId,
-    baseUrl: base.origin,
+    baseUrl: direct ? null : base.origin,
+    connectionMode: direct ? "direct-rpc" : "site",
     mechanicsVersion: deployment.mechanicsVersion,
     candidateVersion: deployment.configVersion,
-    instantRandomness,
-    queuedRandomness,
-    storedPacks,
-    queuedDraw,
     invites: addresses.invites,
     ...Object.fromEntries(OPTIONAL_CONTRACT_KEYS.map((key) => [key, addresses[key] ?? null])),
-    fusionRandom: deployment.fusionRandom === true,
-    fusionSameQuality: deployment.fusionSameQuality === true || deployment.fusionRandom === true,
     rpcUrl: rpc.href,
     blockNumber: block.number,
     blockHash: block.hash,
     timestamp: block.timestamp,
     from: input.from && address(input.from, "from"),
-    poolCache: new Map(),
-    abiSource: new URL("/agent/abis.json", base).href,
+    abiSource: direct ? "configured local ABI file" : new URL("/agent/abis.json", base).href,
   };
   ctx.read = (
     key,
@@ -1390,30 +1238,26 @@ export async function loadContext(input) {
       blockNumber,
     });
   const links = [
-    ["gate", "registry", "registry"],
     ["renderer", "rules", "rules"],
     ["nft", "renderer", "renderer"],
     ["nft", "rules", "rules"],
-    ["nft", "gate", "gate"],
     ["nft", "mintController", "mint"],
     ["nft", "reforgeController", "reforge"],
     ["nft", "fusion", "fusion"],
     ["nft", "upgradeController", "upgrade"],
-    ["celery", "minter", "fusion"],
-    ["celery", "treasury", "treasury"],
-    ["treasury", "usdt", "usdt"],
+    ["nft", "controllerGuard", "controllerGuard"],
+    ["controllerGuard", "nft", "nft"],
     ["treasury", "celery", "celery"],
-    ["treasury", "feeRouter", "feeRouter"],
-    ["feeRouter", "treasury", "treasury"],
-    ["feeRouter", "celery", "celery"],
+    ["treasury", "gateway", "gateway"],
+    ["gateway", "treasury", "treasury"],
+    ["gateway", "celery", "celery"],
     ["treasury", "mintController", "mint"],
     ["treasury", "reforgeController", "reforge"],
     ["treasury", "upgradeController", "upgrade"],
     ["treasury", "market", "market"],
-    ["market", "usdt", "usdt"],
     ["market", "celery", "celery"],
     ["fusion", "celery", "celery"],
-    ["mint", "coordinator", storedPacks || queuedDraw ? "random" : "vrf"],
+    ["mint", "coordinator", "random"],
     ["reforge", "coordinator", "vrf"],
     ["upgrade", "coordinator", "vrf"],
   ];
@@ -1424,8 +1268,13 @@ export async function loadContext(input) {
         "ABI", `Stale attribute ABI: ${key}.${name}/${n}`);
     links.push(["nft", "attributes", "attributes"], ["attributes", "nft", "nft"]);
   }
+  if (ctx.coreUpgradeManager) {
+    must(ctx.settlementQueue, "DEPLOYMENT", "Core upgrades require the settlement queue");
+    links.push(["coreUpgradeManager", "nft", "nft"], ["coreUpgradeManager", "activeRandom", "random"],
+      ["coreUpgradeManager", "settlementQueue", "settlementQueue"]);
+  }
   if (ctx.tasks) {
-    for (const [key, name, n] of [["mint", "tasks", 0], ["tasks", "mint", 0], ["tasks", "nft", 0],
+    for (const [key, name, n] of [["mint", "tasks", 0], ["tasks", "mint", 0], ["tasks", "nft", 0], ["tasks", "agentGate", 0],
       ["tasks", "taskCount", 0], ["tasks", "extraTask", 1], ["tasks", "taskStatus", 3]])
       must(abis[key]?.some((f) => f.type === "function" && f.name === name && f.inputs.length === n),
         "ABI", `Stale task ABI: ${key}.${name}/${n}`);
@@ -1434,70 +1283,56 @@ export async function loadContext(input) {
     links.push(["mint", "tasks", "tasks"], ["tasks", "mint", "mint"], ["tasks", "nft", "nft"]);
   }
   if (ctx.wheel) must(ctx.tasks, "DEPLOYMENT", "Wheel draw rewards require the bound DailyTasks module");
+  if (ctx.addresses.vault) links.push(["treasury", "vault", "vault"]);
+  if (ctx.addresses.oracle) links.push(["mint", "oracle", "oracle"]);
+  for (const [key, name, inputs] of [["nft", "marketTreasury", 0], ["treasury", "marketChangeCount", 0], ["treasury", "retiredMarket", 1]])
+    must(abis[key]?.some((f) => f.type === "function" && f.name === name && f.inputs.length === inputs),
+      "ABI", `Stale market history ABI: ${key}.${name}/${inputs}`);
+  links.push(["nft", "marketTreasury", "treasury"], ["nft", "marketController", "market"]);
+  if (ctx.addresses.controllerManager)
+    links.push(["nft", "controllerManager", "controllerManager"], ["controllerManager", "nft", "nft"]);
   if (ctx.invites) {
-    for (const [key, name] of [["mint", "invites"], ["fusion", "invites"], ["invites", "mint"],
-      ["invites", "nft"], ["invites", "treasury"], ["invites", "fusion"]])
+    for (const [key, name] of [["mint", "invites"], ["invites", "mint"]])
       must(abis[key]?.some((f) => f.type === "function" && f.name === name && f.inputs.length === 0),
         "ABI", `Stale invitation ABI: ${key}.${name}/0`);
-    links.push(["mint", "invites", "invites"], ["fusion", "invites", "invites"],
-      ["invites", "mint", "mint"], ["invites", "nft", "nft"],
-      ["invites", "treasury", "treasury"], ["invites", "fusion", "fusion"]);
+    must(abis.invites.some((f) => f.type === "function" && f.name === "rewardTermsAtBinding" && f.inputs.length === 1),
+      "ABI", "Stale invitation ABI: invites.rewardTermsAtBinding/1");
+    links.push(["mint", "invites", "invites"], ["invites", "mint", "mint"]);
   }
-  if (ctx.storedPacks) {
-    links.push(["mint", "packs", "packs"], ["packs", "mint", "mint"], ["packs", "nft", "nft"], ["packs", "rules", "rules"], ["packs", "random", "random"]);
-    must(await ctx.read("mint", "storedPacks"), "DEPLOYMENT", "Mint does not expose stored-pack mode");
-    must(await ctx.read("mint", "instantRandomness"), "DEPLOYMENT", "Mint does not use a stored-pack random source");
-    ctx.packReservationsAllowed = await ctx.read("random", "allowedConsumers", [ctx.addresses.packs]);
-  }
-  if (ctx.queuedDraw) {
-    must(await ctx.read("mint", "instantRandomness"), "DEPLOYMENT", "Mint does not use the future-block source");
-    ctx.drawReservationsAllowed = await ctx.read("random", "allowedConsumers", [ctx.addresses.mint]);
-  }
-  if (ctx.fusionRandom) links.push(["fusion", "coordinator", "vrf"]);
+  ctx.drawReservationsAllowed = await ctx.read("random", "allowedConsumers", [ctx.addresses.mint]);
+  links.push(["fusion", "coordinator", "vrf"]);
   if (ctx.wheel)
     links.push(
       ["wheel", "celery", "celery"],
       ["wheel", "treasury", "treasury"],
-      ["wheel", "gate", "gate"],
       ["wheel", "coordinator", "vrf"],
     );
-  if (ctx.instantRandomness || ctx.queuedRandomness) {
-    for (const key of ["mint", "reforge", "upgrade", ...(ctx.fusionRandom ? ["fusion"] : []), ...(ctx.wheel ? ["wheel"] : [])])
-      must(await ctx.read(key, "instantRandomness"), "DEPLOYMENT", `${key} is not configured for immediate randomness`);
-  }
-  if (ctx.queuedRandomness || ctx.queuedDraw) links.push(["random", "settlementQueue", "settlementQueue"], ["settlementQueue", "random", "random"]);
-  if (ctx.queuedDraw && abis.mint.some((f) => f.type === "function" && f.name === "settlementQueue" && f.inputs.length === 0))
+  links.push(["random", "settlementQueue", "settlementQueue"], ["settlementQueue", "random", "random"]);
+  if (abis.mint.some((f) => f.type === "function" && f.name === "settlementQueue" && f.inputs.length === 0))
     links.push(["mint", "settlementQueue", "settlementQueue"]);
   if (ctx.arena) {
-    for (const field of ["celery", "nft", "rules", "gate", "treasury", "season", "battleRules"])
+    for (const field of ["celery", "nft", "rules", "treasury", "season", "battleRules"])
       links.push(["arena", field, field]);
-    links.push(["arena", "coordinator", "vrf"]);
+    links.push(["arena", "coordinator", ctx.arenaRandom ? "arenaRandom" : "arenaVrf"]);
     for (const field of ["arena", "celery", "treasury", "battleRules"]) links.push(["season", field, field]);
     if (ctx.ladderBook) links.push(["arena", "ladderBook", "ladderBook"], ["ladderBook", "arena", "arena"], ["ladderBook", "battleRules", "battleRules"]);
     must(Number(await ctx.read("battleRules", "battleSpecVersion")) === 2, "MECHANICS", "Expected tiered battleSpecVersion2");
   }
-  must(same(await ctx.read("treasury", "factory"), addresses.factory ?? zeroAddress),
-    "DEPLOYMENT", "treasury.factory does not match the deployment");
   if (ctx.rulesState) links.push(["rules", "configStore", "rulesState"], ["rulesState", "rules", "rules"]);
-  if (ctx.factory) links.push(["treasury", "factory", "factory"]);
+  if (ctx.rulesEngine) links.push(["rules", "rulesEngine", "rulesEngine"]);
   if (ctx.blacklistHook) {
     const hook = await ctx.read("celery", "transferHook");
     must(same(hook, zeroAddress) || same(hook, ctx.blacklistHook), "DEPLOYMENT", "CELERY transferHook differs from blacklistHook");
     ctx.blacklistInstalled = same(hook, ctx.blacklistHook);
     links.push(["blacklistHook", "treasury", "treasury"]);
-    must(same(await ctx.read("blacklistHook", "factory"), addresses.factory ?? zeroAddress),
-      "DEPLOYMENT", "blacklistHook.factory does not match the deployment");
   }
   for (const k of ["mint", "reforge", "fusion", "market", "upgrade"])
     for (const field of [
       "nft",
       "rules",
-      "gate",
-      ...(k === "fusion" ? [] : ["treasury"]),
+      "treasury",
     ])
       links.push([k, field, field]);
-  if (ctx.factory) for (const field of ["usdt", "celery", "treasury", "gate"])
-    links.push(["factory", field, field]);
   await Promise.all(
     links.map(async ([key, fn, target]) =>
       must(
@@ -1507,7 +1342,39 @@ export async function loadContext(input) {
       ),
     ),
   );
-  if (ctx.fusionRandom) {
+  let historyCursor = addresses.random;
+  for (const earlier of ctx.randomHistory) {
+    must(same(await ctx.read("random", "previousRandom", [], historyCursor), earlier),
+      "DEPLOYMENT", "Random history differs from on-chain predecessor links");
+    historyCursor = earlier;
+  }
+  must(same(await ctx.read("random", "previousRandom", [], historyCursor), zeroAddress),
+    "DEPLOYMENT", "Random history omits an on-chain predecessor");
+  const [guardCode, guardCodeHash] = await Promise.all([
+    client.getBytecode({ address: addresses.controllerGuard, blockNumber: block.number }),
+    ctx.read("nft", "CONTROLLER_GUARD_CODEHASH"),
+  ]);
+  must(guardCode && guardCode !== "0x" && same(keccak256(guardCode), guardCodeHash),
+    "DEPLOYMENT", "controllerGuard runtime code hash does not match NFT");
+  // The server's event-derived list must account for every retired market at
+  // this same pinned block. A partial list must never silently hide refunds.
+  const [marketChanges, currentRetired] = await Promise.all([
+    ctx.read("treasury", "marketChangeCount"),
+    ctx.read("treasury", "retiredMarket", [addresses.market]),
+  ]);
+  must(BigInt(marketChanges) === BigInt(ctx.marketHistory.length), "DEPLOYMENT", "Market history count does not match Treasury");
+  must(currentRetired === false, "DEPLOYMENT", "Current market is marked retired in Treasury");
+  // History comes from the deployment manifest. Confirm that every old market is a
+  // real same-system contract before ever preparing a transaction to it.
+  for (const oldMarket of ctx.marketHistory) {
+    must(await ctx.read("treasury", "retiredMarket", [oldMarket]) === true,
+      "DEPLOYMENT", "Historical market is not marked retired in Treasury");
+    const code = await client.getBytecode({ address: oldMarket, blockNumber: block.number });
+    must(code && code !== "0x", "DEPLOYMENT", "A historical market has no code");
+    for (const field of ["nft", "rules", "treasury", "celery"])
+      must(same(await ctx.read("market", field, [], oldMarket), addresses[field]), "DEPLOYMENT", `Historical market ${field} differs from deployment`);
+  }
+  {
     const spread = BigInt(await ctx.read("fusion", "spreadBps"));
     const initialSpread = BigInt(await ctx.read("fusion", "initialSpreadBps"));
     must(spread <= 10000n && (deployment.fusionSpreadBps === undefined || BigInt(deployment.fusionSpreadBps) === initialSpread),
@@ -1516,7 +1383,7 @@ export async function loadContext(input) {
   must(
     (
       await Promise.all(
-        Object.values(addresses).map((a) =>
+        Object.entries(addresses).filter(([key]) => key !== "gate" && key !== "registry").map(([, a]) =>
           client.getBytecode({ address: a, blockNumber: block.number }),
         ),
       )
@@ -1524,15 +1391,15 @@ export async function loadContext(input) {
     "DEPLOYMENT",
     "A configured contract has no code",
   );
-  const routerImplementation = address(await ctx.read("feeRouter", "implementation"), "feeRouter.implementation");
-  const routerImplementationCode = await client.getBytecode({ address: routerImplementation, blockNumber: block.number });
-  must(routerImplementationCode && routerImplementationCode !== "0x", "DEPLOYMENT", "Celery Gateway implementation has no code");
-  if (chainId === 56)
-    must(
-      same(addresses.registry, REGISTRY),
-      "DEPLOYMENT",
-      "Unexpected Celery production Agent ID registry",
-    );
+  const gatewayImplementation = address(await ctx.read("gateway", "implementation"), "gateway.implementation");
+  const gatewayImplementationCode = await client.getBytecode({ address: gatewayImplementation, blockNumber: block.number });
+  must(gatewayImplementationCode && gatewayImplementationCode !== "0x", "DEPLOYMENT", "Celery Gateway implementation has no code");
+  const moduleNames = ["mint", "tasks", "nft", "reforge", "upgrade", "fusion", "market", "wheel"];
+  must(addresses.gameplayRegistry && Array.isArray(abis.gameplayRegistry), "DEPLOYMENT", "Gameplay registry address and ABI are required");
+  must(same(await ctx.read("gateway", "gameplayRegistry"), addresses.gameplayRegistry), "DEPLOYMENT", "Gateway gameplay registry mismatch");
+  const modules = struct(await ctx.read("gameplayRegistry", "gameplayModules"), [...moduleNames, "bound"]);
+  must(modules.bound && moduleNames.every((name) => same(modules[name], addresses[name] ?? zeroAddress)),
+    "DEPLOYMENT", "Celery Gateway gameplay bindings differ from the deployment");
   must(Number(await ctx.read("rules", "mechanicsVersion")) === 4, "MECHANICS", "Expected on-chain mechanicsVersion4");
   ctx.rulesHash = await ctx.read("rules", "configHash");
   ctx.initialRulesHash = await ctx.read("rules", "initialConfigHash");
@@ -1564,7 +1431,7 @@ export async function loadContext(input) {
     must(same(ctx.initialRulesHash, deployment.rulesHash), "DEPLOYMENT", "Initial Rules configHash differs from deployment");
   ctx.tokens = {};
   ctx.tokens.bnb = { address: zeroAddress, symbol: "BNB", decimals: 18, unit: "wei" };
-  for (const asset of ["usdt", "celery"]) {
+  for (const asset of ["celery"]) {
     const [decimals, symbol] = await Promise.all([
       ctx.read(asset, "decimals"),
       ctx.read(asset, "symbol"),
@@ -1577,115 +1444,33 @@ export async function loadContext(input) {
     };
   }
   must(
-    ctx.tokens.celery.decimals === 18 &&
-      ctx.tokens.usdt.decimals >= 1 &&
-      ctx.tokens.usdt.decimals <= 18,
+    ctx.tokens.celery.decimals === 18,
     "DEPLOYMENT",
     "Unsupported token decimals",
   );
   return ctx;
-}
-export async function loadPool(ctx, pool, blockNumber = ctx.blockNumber) {
-  must(ctx.addresses.factory, "POOLS_DISABLED", "Liquidity pools are unavailable in this deployment");
-  pool = address(pool, "pool");
-  const cacheKey = pool.toLowerCase() + ":" + blockNumber;
-  if (ctx.poolCache.has(cacheKey)) return ctx.poolCache.get(cacheKey);
-  must(
-    await ctx.read(
-      "factory",
-      "isPool",
-      [pool],
-      ctx.addresses.factory,
-      blockNumber,
-    ),
-    "POOL",
-    "Pool is not registered by this deployment",
-  );
-  const read = (fn, args = []) => ctx.read("pool", fn, args, pool, blockNumber);
-  for (const field of ["factory", "celery", "usdt", "treasury", "gate"])
-    must(
-      same(await read(field), ctx.addresses[field]),
-      "POOL",
-      `Pool ${field} dependency mismatch`,
-    );
-  const fee = Number(await read("lpFeeBps"));
-  must(
-    fee >= 0 &&
-      fee <= 9998 &&
-      Number(await read("protocolFeeBps")) === 1 &&
-      Number(await read("decimals")) === 18,
-    "POOL",
-    "Invalid pool fee or LP decimals",
-  );
-  must(
-    same(
-      await ctx.read(
-        "factory",
-        "poolForFee",
-        [fee],
-        ctx.addresses.factory,
-        blockNumber,
-      ),
-      pool,
-    ),
-    "POOL",
-    "Pool is not the canonical instance for its fee",
-  );
-  must(
-    (await ctx.client.getBytecode({ address: pool, blockNumber }))?.length > 2,
-    "POOL",
-    "Pool has no code",
-  );
-  const p = { address: pool, feeBps: fee, read };
-  ctx.poolCache.set(cacheKey, p);
-  return p;
-}
-
-/** Observed LP fees and input volume, never a forecast or a guaranteed complete history. */
-export async function poolActivity(ctx, pool) {
-  const toBlock = ctx.blockNumber;
-  const fromBlock = toBlock >= 999n ? toBlock - 999n : 0n;
-  const event = ctx.abis.pool?.find((item) => item.type === "event" && item.name === "Swap");
-  if (!event) return { status: "unavailable", fromBlock, toBlock, reason: "Pool Swap event ABI unavailable" };
-  try {
-    const logs = await ctx.client.getLogs({ address: pool, event, fromBlock, toBlock, strict: true });
-    if (logs.length > 5000) return { status: "unavailable", fromBlock, toBlock, reason: "Too many swaps in the observation window" };
-    const totals = { celery: { grossInUnits: 0n, lpFeesUnits: 0n, protocolFeesUnits: 0n },
-      usdt: { grossInUnits: 0n, lpFeesUnits: 0n, protocolFeesUnits: 0n } };
-    for (const log of logs) {
-      const asset = same(log.args.tokenIn, ctx.addresses.celery) ? "celery"
-        : same(log.args.tokenIn, ctx.addresses.usdt) ? "usdt" : null;
-      if (!asset) throw Error("Unexpected pool input asset");
-      totals[asset].grossInUnits += BigInt(log.args.gross);
-      totals[asset].lpFeesUnits += BigInt(log.args.lpFee);
-      totals[asset].protocolFeesUnits += BigInt(log.args.protocolFee);
-    }
-    return { status: "observed", fromBlock, toBlock, swapCount: logs.length, totals,
-      note: "RPC-reported events for at most 1,000 blocks, in raw token units. LP fees accrue to the pool; they are not a forecast or an individual LP's profit. History may be incomplete and the latest blocks may reorganize." };
-  } catch {
-    return { status: "unavailable", fromBlock, toBlock, reason: "RPC could not provide the selected pool's swap history" };
-  }
 }
 function env(ctx) {
   return {
     schemaVersion: 4,
     mechanicsVersion: ctx.mechanicsVersion,
     candidateVersion: ctx.candidateVersion,
-    randomnessMode: ctx.queuedRandomness ? "queued-block" : ctx.instantRandomness ? "instant-block" : "asynchronous",
-    drawMode: ctx.queuedDraw ? "queued-draw" : ctx.storedPacks ? "stored-packs" : "legacy",
-    poolMode: ctx.addresses.factory ? "experimental" : "disabled",
+    randomnessMode: "queued-block",
+    drawMode: "queued-draw",
     chainId: ctx.chainId,
     mode:
       ctx.chainId === 56
         ? "production-user-wallet"
         : "local-simulation-no-binance-service",
     baseUrl: ctx.baseUrl,
-    rpcUrl: ctx.rpcUrl,
+    rpcUrl: ctx.connectionMode === "direct-rpc" ? new URL(ctx.rpcUrl).origin : ctx.rpcUrl,
+    connectionMode: ctx.connectionMode ?? "site",
     blockNumber: ctx.blockNumber,
     snapshotBlockHash: ctx.blockHash ?? null,
     blockTimestamp: ctx.timestamp,
     contracts: ctx.addresses,
-    tokens: ctx.addresses.factory ? ctx.tokens : Object.fromEntries(Object.entries(ctx.tokens).filter(([key]) => key !== "usdt")),
+    marketHistory: ctx.marketHistory ?? [],
+    tokens: ctx.tokens,
     rulesHash: ctx.rulesHash,
     upgradeFeesRaw: ctx.upgradeFees.map(String),
     upgradeFeesHash: ctx.upgradeFeesHash,
@@ -1694,9 +1479,15 @@ function env(ctx) {
 }
 const assetKey = (ctx, a) => {
   if (same(a, zeroAddress)) return "bnb";
-  const k = ["usdt", "celery"].find((k) => same(ctx.addresses[k], a));
+  const k = ["celery"].find((k) => same(ctx.addresses[k], a));
   must(k, "ASSET", "Unsupported payment asset");
   return k;
+};
+const marketTarget = (ctx, requested) => {
+  const target = requested === undefined ? ctx.addresses.market : address(requested, "marketAddress");
+  must([ctx.addresses.market, ...(ctx.marketHistory ?? [])].some((candidate) => same(candidate, target)),
+    "INPUT", "marketAddress must be the current or a historical market in this deployment");
+  return target;
 };
 const money = (ctx, k, amount) => ({
   asset: k,
@@ -1778,11 +1569,6 @@ export function solveProof(challenge, difficulty, start = 0n, limit = 1000000) {
   });
 }
 export async function work(ctx, input) {
-  must(
-    input.mode === undefined || Number(input.mode) === 0,
-    "INPUT",
-    "Draws pay BNB in mode0; CELERY buys separate daily draw credits",
-  );
   const [challenge, difficulty, day, round, nonce] = await Promise.all([
     ctx.read("mint", "workChallenge", [
       ctx.from,
@@ -1844,18 +1630,9 @@ export async function work(ctx, input) {
     ...bindings,
     ...result,
     prepareFields: {
-      baseUrl: ctx.baseUrl,
+      ...(ctx.baseUrl ? { baseUrl: ctx.baseUrl } : {}),
       from: ctx.from,
-      operation:
-        input.mode === undefined
-          ? "requestMint"
-          : input.parentCode === undefined
-            ? "requestMintPayment"
-            : "requestMintPaymentWithInvite",
-      ...(input.mode === undefined ? {} : { mode: Number(input.mode) }),
-      ...(input.mode === undefined || input.parentCode === undefined
-        ? {}
-        : { parentCode: input.parentCode }),
+      operation: "requestMint",
       roundId: input.roundId,
       quantity: input.quantity,
       ...Object.fromEntries(
@@ -1871,13 +1648,13 @@ export async function work(ctx, input) {
 const WAD = 10n ** 18n;
 const PPB = 1_000_000_000n;
 const WHEEL_DRAW_DOMAIN = keccak256(stringToHex("CELERY_WHEEL_DRAW_REWARD_V1"));
-const wheelRewardTerms = (v) => struct(v, ["rewardBps", "celeryPerDraw", "minStakeExclusive", "minGrossInclusive", "maxGrossInclusive"]);
+const wheelRewardTerms = (v) => struct(v, ["rewardBps", "celeryPerDraw", "minStakeExclusive", "minGrossInclusive", "maxGrossInclusive", "minPoolInclusive"]);
 const wheelRewardPreview = (v) => struct(v, ["gross", "celeryPayout", "nominalCelery", "celeryPerDraw", "eligible"]);
 // The nominal portion is withheld for every eligible result, including a miss;
 // the bonus draw is stochastic and uses the request's saved configuration.
-export function wheelDrawReward({ stake, gross, rewardBps, celeryPerDraw, minStakeExclusive, minGrossInclusive, maxGrossInclusive, seed, requestId }) {
-  stake = BigInt(stake); gross = BigInt(gross); celeryPerDraw = BigInt(celeryPerDraw);
-  const eligible = stake > BigInt(minStakeExclusive) && gross >= BigInt(minGrossInclusive) && gross <= BigInt(maxGrossInclusive);
+export function wheelDrawReward({ stake, gross, pool, rewardBps, celeryPerDraw, minStakeExclusive, minGrossInclusive, maxGrossInclusive, minPoolInclusive, seed, requestId }) {
+  stake = BigInt(stake); gross = BigInt(gross); pool = BigInt(pool); celeryPerDraw = BigInt(celeryPerDraw);
+  const eligible = pool >= BigInt(minPoolInclusive) && stake > BigInt(minStakeExclusive) && gross >= BigInt(minGrossInclusive) && gross <= BigInt(maxGrossInclusive);
   const nominal = eligible ? gross * BigInt(rewardBps) / 10000n : 0n;
   if (!eligible || nominal === 0n) return { eligible, nominal, quantity: 0n, celeryPayout: gross };
   must(celeryPerDraw > 0n, "WHEEL_CONFIG", "Draw reward reference value must be positive");
@@ -1899,21 +1676,9 @@ const REQUEST_EVENTS = {
   fusion: "FusionRequested",
   wheel: "SpinRequested",
 };
-async function packInventory(ctx, input = {}) {
-  const cursor = BigInt(input.packCursor ?? 0), limit = BigInt(input.packLimit ?? 50);
-  const count = BigInt(await ctx.read("packs", "batchCount", [ctx.from]));
-  must(cursor <= count, "INPUT", "packCursor exceeds batchCount");
-  const [batches, next] = await ctx.read("packs", "batchesOf", [ctx.from, cursor, limit]);
-  return { address: ctx.addresses.packs, totalBatches: count, batches, nextCursor: next < count ? next : null,
-    complete: cursor === 0n && next === count, maxOpen: 8, transferable: false,
-    statuses: { 1: "preparing", 2: "ready", 3: "opened", 4: "legacy-refunded", 5: ctx.queuedRandomness ? "needs-hash-recovery" : "expired-refundable" },
-    note: ctx.queuedRandomness
-      ? "The keeper automatically opens the batch for its buyer. Follow nextCursor using inspect.packCursor; a page is not the whole inventory. Status 5 requires historical hash recovery; queued packs cannot refund."
-      : "Account storage includes old packs. Follow nextCursor using inspect.packCursor; a page is not the whole inventory. Opening starts the NFT recycle window and requires explicit authorization. Use prepare.openPacks with exact requestIds/quantities; recordPacks only persists the predetermined block." };
-}
 async function wheelOverview(ctx) {
   const r = (n, a = []) => ctx.read("wheel", n, a);
-  const [pool, escrowed, phi, maxBet, minStake, targetPool, feeBps, policy, gammaBps, sweepBps, maxMult100, refundDelay, tbl, hook, activationThreshold, isOpen] =
+  const [pool, escrowed, phi, maxBet, minStake, targetPool, feeBps, policy, gammaBps, sweepBps, maxMult100, tbl, hook, activationThreshold, isOpen, drawRewardMinPool] =
     await Promise.all([
       r("pool"),
       r("escrowed"),
@@ -1926,11 +1691,11 @@ async function wheelOverview(ctx) {
       r("gammaBps"),
       r("sweepBps"),
       r("maxMult100"),
-      r("REFUND_DELAY"),
       r("table"),
       r("actionHook").catch(() => null),
       ctx.abis.wheel.some((f) => f.type === "function" && f.name === "activationThreshold") ? r("activationThreshold") : 0n,
       ctx.abis.wheel.some((f) => f.type === "function" && f.name === "isOpen") ? r("isOpen") : true,
+      r("drawRewardMinPool").catch(() => null),
     ]);
   const mult100 = [...tbl[0]].map(Number),
     cum = [...tbl[1]].map(BigInt),
@@ -1945,6 +1710,7 @@ async function wheelOverview(ctx) {
     maxBet: money(ctx, "celery", maxBet),
     targetPool: money(ctx, "celery", targetPool),
     activationThreshold: money(ctx, "celery", activationThreshold),
+    drawRewardMinPool: drawRewardMinPool == null ? null : money(ctx, "celery", drawRewardMinPool),
     isOpen,
     phi: formatUnits(BigInt(phi), 18),
     feeBps,
@@ -1953,23 +1719,18 @@ async function wheelOverview(ctx) {
     gammaBps,
     sweepBps,
     maxMultiplier: formatUnits(BigInt(maxMult100), 2),
-    refundDelaySeconds: ctx.queuedRandomness ? null : refundDelay,
     actionHook: hook,
     table: mult100.map((m, i) => ({ multiplier: formatUnits(BigInt(m), 2), mult100: m, probabilityPpb: probPpb[i] })),
     // Fixed-table expectation (independent of stake and pool) and the same scaled by the live reward factor phi (before the gamma cap).
     expectedMultiplier: formatUnits(sum, 11),
     expectedReturnRatio: formatUnits((sum * BigInt(phi)) / WAD, 11),
-    note: ctx.queuedRandomness
-      ? "The stake is committed first and the queue settles automatically after a fixed future block. No refund; block producers can influence the hash."
-      : ctx.instantRandomness
-      ? "The spin settles in the request transaction. Block-based pseudorandomness is predictable and can be influenced. The table's nominal expected return is below 1."
-      : "Return is below 1 on average: a spin is a stake with negative expected value; the pool pays S*m*phi. Randomness: request then finishSpin once ready; an unfulfilled request is cancellable after the refund delay",
-    _raw: { pool, minStake, maxBet, feeBps, burnBps, wheelBps, refundDelay },
+    note: "The stake is committed first and the queue settles automatically after a fixed future block. No refund; block producers can influence the hash.",
+    _raw: { pool, minStake, maxBet, feeBps, burnBps, wheelBps },
   };
 }
 const publicWheel = ({ _raw, ...rest }) => rest;
 async function claimInfo(ctx, account, to, claimable, module = "treasury") {
-  const fallback = module === "feeRouter" ? 65_000n : CLAIM_GAS_FALLBACK;
+  const fallback = module === "gateway" ? 65_000n : CLAIM_GAS_FALLBACK;
   let gasUnits = fallback,
     gasSource = `fallback-constant-${fallback}`,
     rpcEstimate = null;
@@ -2047,22 +1808,12 @@ export async function queueBlockProgress(ctx, id) {
   }
 }
 async function wheelPendingSpins(ctx, ids, progressFor) {
-  const delay = BigInt(await ctx.read("wheel", "REFUND_DELAY"));
   const rows = await Promise.all(ids.map(async (id) => ({ id, r: await ctx.read("wheel", "getRequest", [BigInt(id)]) })));
-  const pending = rows
-    .filter(({ r }) => [1, 2].includes(Number(r.status)))
-    .map(({ id, r }) => {
-      const deadline = BigInt(r.createdAt) + delay;
-      return {
-        requestId: String(id),
-        status: Number(r.status),
-        state: ctx.queuedRandomness ? "waiting-for-automatic-settlement" : Number(r.status) === 2 ? "ready-finishSpin" : ctx.timestamp >= deadline ? "timed-out-cancelSpin" : "waiting-for-randomness",
-        stake: money(ctx, "celery", r.stake),
-        createdAt: r.createdAt,
-        cancellableAt: ctx.queuedRandomness ? null : deadline,
-      };
-    });
-  if (ctx.queuedRandomness) for (const row of pending) row.blockProgress = await progressFor(row.requestId);
+  const pending = rows.filter(({ r }) => Number(r.status) === 1).map(({ id, r }) => ({
+    requestId: String(id), status: Number(r.status), state: "waiting-for-automatic-settlement",
+    stake: money(ctx, "celery", r.stake), createdAt: r.createdAt,
+  }));
+  for (const row of pending) row.blockProgress = await progressFor(row.requestId);
   return pending;
 }
 const nftState = async (ctx, id) => ({
@@ -2078,23 +1829,36 @@ async function packInfo(ctx, tier) {
   return { tier: Number(tier), name: ["Standard", "Advanced", "Premium"][Number(tier)], regularUsd: { raw: regularUsd, formatted: formatUnits(regularUsd, 18) }, holdThreshold: money(ctx, "celery", holdThreshold), initialSetWeightsBps };
 }
 export async function treasurySources(ctx) {
-  // Treasury's FeeSource enum differs from Router policy IDs. Read a bounded
+  // Treasury's FeeSource enum differs from Gateway policy IDs. Read a bounded
   // list in sequence to avoid issuing every accounting RPC at once.
-  const names = ["mint", "reforge", "market", "swap", "upgrade", "wheel", "fusion", "drawCredit", "other"];
-  const assets = [["bnb", [0, 2, 8]], ["usdt", [0, 1, 2, 3, 4]], ["celery", [0, 1, 2, 3, 4, 5, 6, 7, 8]]];
+  const names = ["mint", "reforge", "market", "upgrade", "wheel", "fusion", "drawCredit", "other"];
+  const assets = [["bnb", [0, 2, 7]], ["celery", [0, 1, 2, 3, 4, 5, 6, 7]]];
   const rows = [];
   for (const [asset, sources] of assets) for (const source of sources) {
     const at = marketAsset(ctx, asset);
-    const [gross, settled, refunded, burned, routedLP, routedWheel, routedNative] = await Promise.all([
-      ...["grossFee", "settledFee", "refundedFee", "burnedFee", "routedLP", "routedWheel"].map((fn) => ctx.read("treasury", fn, [at, source])),
+    const [gross, settled, burned, routedWheel, routedNative] = await Promise.all([
+      ...["grossFee", "settledFee", "burnedFee", "routedWheel"].map((fn) => ctx.read("treasury", fn, [at, source])),
       asset === "bnb" ? ctx.read("treasury", "routedNative", [source]) : Promise.resolve(0n),
     ]);
-    const income = BigInt(settled) - BigInt(burned) - BigInt(routedLP) - BigInt(routedWheel) - BigInt(routedNative);
-    rows.push({ asset: at, source, sourceName: names[source], gross, settled, refunded, burned, routedLP, routedWheel, routedNative,
+    const income = BigInt(settled) - BigInt(burned) - BigInt(routedWheel) - BigInt(routedNative);
+    rows.push({ asset: at, source, sourceName: names[source], gross, settled, burned, routedWheel, routedNative,
       protocolEarned: income >= 0n ? income : null, ...(income < 0n ? { accountingInconsistent: true } : {}) });
   }
   return rows;
 }
+async function identityGate(ctx, scope = "task") {
+  if (scope === "arena") return ctx.arena ? ctx.read("arena", "gate").catch(() => null) : null;
+  if (ctx.tasks) return ctx.read("tasks", "agentGate").catch(() => null);
+  return ctx.addresses?.gate ?? null;
+}
+
+async function agentEligibility(ctx, scope = "task") {
+  if (!ctx.from) return null;
+  const source = await identityGate(ctx, scope);
+  if (!source || same(source, zeroAddress)) return false;
+  return ctx.read("gate", "isEligible", [ctx.from], source).catch(() => null);
+}
+
 export async function inspect(ctx, input) {
   const progressCache = new Map();
   const progressFor = async (id) => {
@@ -2102,12 +1866,11 @@ export async function inspect(ctx, input) {
     if (!progressCache.has(key)) progressCache.set(key, await queueBlockProgress(ctx, id));
     return progressCache.get(key);
   };
-  const [day, roundCount, totalSupply, poolCount, config, positiveBps, freeProtectionCount, protectionGrowthBps, maxReforges, ordinaryPriceBps] =
+  const [day, roundCount, totalSupply, config, positiveBps, freeProtectionCount, protectionGrowthBps, maxReforges, ordinaryPriceBps] =
     await Promise.all([
       ctx.read("mint", "currentDay"),
       ctx.read("mint", "roundCount"),
       ctx.read("nft", "totalSupply"),
-      ctx.addresses.factory ? ctx.read("factory", "poolCount") : Promise.resolve(0n),
       ctx.read("rules", "getConfig"),
       ctx.read("reforge", "POSITIVE_FEE_MULTIPLIER_BPS"),
       ctx.read("reforge", "freeProtectionCount"),
@@ -2115,8 +1878,13 @@ export async function inspect(ctx, input) {
       ctx.read("rules", "maxReforges"),
       ctx.read("mint", "ordinaryPriceBps"),
     ]);
+  const taskGate = await identityGate(ctx);
+  const identityRegistry = taskGate && !same(taskGate, zeroAddress)
+    ? await ctx.read("gate", "registry", [], taskGate).catch(() => null) : null;
   const result = {
     ...env(ctx),
+    identityRegistry: { address: identityRegistry, gate: taskGate,
+      canonicalBscRegistry: Boolean(identityRegistry && ctx.chainId === 56 && same(identityRegistry, REGISTRY)) },
     day,
     roundCount,
     totalSupply,
@@ -2125,15 +1893,12 @@ export async function inspect(ctx, input) {
       version: await ctx.read("rules", "configVersion"),
       affixRollRates: await ctx.read("rules", "affixRollRates"),
       genesBaseMultiplierBps: await ctx.read("rules", "genesBaseMultiplierBps"),
-      genesProtectionMultiplierBps: await ctx.read("rules", "genesProtectionMultiplierBps"),
       maxReforges,
       initialHash: ctx.initialRulesHash,
       currentConfigHash: ctx.rulesHash,
     },
     mintPayment: {
-      supportedModes: [0],
       ordinaryAsset: "bnb",
-      paymentModes: { 0: "bnb" },
       drawCreditPricing: ctx.tasks ? await ctx.read("tasks", "drawCreditPrices") : null,
       packs: await Promise.all([0, 1, 2].map(tier => packInfo(ctx, tier))),
       sharedDailyDiscountsAndQuota: true,
@@ -2149,22 +1914,20 @@ export async function inspect(ctx, input) {
     },
     bawPreflight: preflight(ctx),
   };
-  const [rates, totalBase, totalPaid, totalBurned] = await Promise.all([
-    referralRates(ctx),
-    ctx.read("fusion", "totalBaseOutput"),
-    ctx.read("invites", "totalReferralPaid"),
-    ctx.read("invites", "totalReferralBurned"),
+  if (ctx.coreUpgradeManager) {
+    const [owner, delay, implementation] = await Promise.all([
+      ctx.read("coreUpgradeManager", "owner"), ctx.read("coreUpgradeManager", "CHANGE_DELAY"),
+      ctx.read("coreUpgradeManager", "implementation"),
+    ]);
+    result.coreUpgradeSystem = { address: ctx.coreUpgradeManager, owner, implementation, changeDelaySeconds: delay,
+      note: "Core proxy implementations and the renderer can change through delayed governance; pending queues and NFT locks must be cleared for implementation upgrades." };
+  }
+  const [groupSize, creditsPerGroup] = await Promise.all([
+    ctx.read("invites", "groupSize"), ctx.read("invites", "creditsPerGroup"),
   ]);
-  result.referral = {
-    rates,
-    totalBaseOutput: money(ctx, "celery", totalBase),
-    totalReferralPaid: money(ctx, "celery", totalPaid),
-    totalReferralBurned: money(ctx, "celery", totalBurned),
-    capBasis:
-      "Inviter's own base Fusion output in the same UTC day; referral income does not increase the cap",
-    codeScheme:
-      "keccak256(abi.encode(chainId, invites, account)); usable only after registration",
-  };
+  result.referral = { groupSize, creditsPerGroup,
+    codeScheme: "keccak256(abi.encode(chainId, invites, account)); usable only after registration",
+    note: "A bound invitee counts once after a completed draw. Unclaimed credits accumulate; claim all to receive day-bound credits that still require BNB." };
   if (ctx.from) {
     const [
       eligible,
@@ -2172,12 +1935,11 @@ export async function inspect(ctx, input) {
       allowance,
       nonce,
       gas,
-      bUSDT,
       bCEL,
       extraAllowance,
       extraState,
     ] = await Promise.all([
-      ctx.read("gate", "isEligible", [ctx.from]).catch(() => null),
+      agentEligibility(ctx),
       ctx.read("mint", "dayState", [ctx.from, day]),
       ctx.read("mint", "allowance", [ctx.from, day]),
       ctx.read("mint", "workNonce", [ctx.from]),
@@ -2185,7 +1947,6 @@ export async function inspect(ctx, input) {
         address: ctx.from,
         blockNumber: ctx.blockNumber,
       }),
-      ctx.addresses.factory ? ctx.read("usdt", "balanceOf", [ctx.from]) : Promise.resolve(null),
       ctx.read("celery", "balanceOf", [ctx.from]),
       ctx.read("mint", "extraAllowance", [ctx.from, day]),
       ctx.read("mint", "extraDayState", [ctx.from, day]),
@@ -2193,6 +1954,7 @@ export async function inspect(ctx, input) {
     const extra = struct(extraState, ["occupied", "settled"]);
     const shared = sharedDrawQuota(allowance, extraAllowance, state.occupiedMask, extra.occupied);
     const accountTasks = await taskEligibility(ctx, day, state);
+    const taskThresholds = (await ctx.read("rules", "taskThresholds", [day])).map(Number);
     const [drawCredits, creditsConsumed] = ctx.tasks
       ? await Promise.all([ctx.read("tasks", "drawCredits", [ctx.from, day]), ctx.read("tasks", "drawCreditsConsumed", [ctx.from, day])])
       : [[0n, 0n], 0n];
@@ -2210,28 +1972,22 @@ export async function inspect(ctx, input) {
       extraAllowance,
       dailyAllowance: shared.unlocked,
       completedTasks,
-      allTasksBonusUnlocked: completedTasks >= 7,
-      dailyLimit: Number(await ctx.read("mint", "BASE_ALLOWANCE"))
-        + Number(ctx.tasks ? await ctx.read("tasks", "MAX_CREDITS") : 7)
-        + Number(ctx.tasks ? await ctx.read("tasks", "AGENT_ID_BONUS") : 2)
-        + Number(await ctx.read("mint", "EXTRA_ALLOWANCE")) + Number(await ctx.read("mint", "ALL_TASK_BONUS")),
+      taskThresholds: { hold: taskThresholds[0], reforges: taskThresholds[1], listings: taskThresholds[2], spins: taskThresholds[3], bonus: taskThresholds[4] },
+      allTasksBonusUnlocked: completedTasks >= taskThresholds[4],
+      dailyLimit: ctx.tasks ? Number(await ctx.read("tasks", "baseAllowance"))
+        + Number(await ctx.read("tasks", "MAX_CREDITS"))
+        + Number(await ctx.read("tasks", "AGENT_ID_BONUS"))
+        + Number(await ctx.read("mint", "EXTRA_ALLOWANCE")) + Number(await ctx.read("mint", "ALL_TASK_BONUS")) : null,
       dailyOccupied: shared.occupied,
       workNonce: nonce,
       gasBalanceWei: gas,
-      balances: [money(ctx, "bnb", gas), money(ctx, "celery", bCEL),
-        ...(ctx.addresses.factory ? [money(ctx, "usdt", bUSDT)] : [])],
+      balances: [money(ctx, "bnb", gas), money(ctx, "celery", bCEL)],
     };
-    const oldSpenders = [["treasury", ctx.addresses.treasury], ["tasks", ctx.tasks],
-      ["market", ctx.addresses.market], ["wheel", ctx.wheel]].filter(([, spender]) => spender);
-    const [gatewayAllowance, ...oldAllowances] = await Promise.all([
-      ctx.read("celery", "allowance", [ctx.from, ctx.addresses.feeRouter]),
-      ...oldSpenders.map(([, spender]) => ctx.read("celery", "allowance", [ctx.from, spender])),
-    ]);
+    const gatewayAllowance = await ctx.read("celery", "allowance", [ctx.from, ctx.addresses.gateway]);
     result.account.celeryGateway = {
-      name: "Celery Gateway", address: ctx.addresses.feeRouter,
+      name: "Celery Gateway", address: ctx.addresses.gateway,
       allowance: money(ctx, "celery", gatewayAllowance),
-      legacyAllowances: oldSpenders.map(([spender, address], i) => ({ spender, address, allowance: money(ctx, "celery", oldAllowances[i]) })),
-      note: "Gateway approval can be revoked; the upgradeable Router and its governance can change its behavior. Prior approvals remain active until separately revoked.",
+      note: "Gateway approval can be revoked; its upgradeable implementation and governance can change its behavior.",
     };
     const claimableNative = BigInt(await ctx.read("treasury", "claimableNative", [ctx.from]));
     result.account.claimableNative = {
@@ -2240,61 +1996,32 @@ export async function inspect(ctx, input) {
       ...(claimableNative > 0n ? await claimInfo(ctx, ctx.from, ctx.from, claimableNative) : { worthClaiming: false }),
       note: "Deferred BNB refunds or market payouts are pull-only: they sit here until the credited account calls claimNative(to)",
     };
-    const routerClaimable = BigInt(await ctx.read("feeRouter", "nativeClaimable", [ctx.from]));
-    result.account.claimableRouterNative = {
-      wei: routerClaimable, formatted: formatUnits(routerClaimable, 18),
-      ...(routerClaimable > 0n ? await claimInfo(ctx, ctx.from, ctx.from, routerClaimable, "feeRouter") : { worthClaiming: false }),
-      note: "BNB allocated to this recipient by Celery Gateway is held separately from Treasury refunds and market payouts.",
+    const gatewayClaimable = BigInt(await ctx.read("gateway", "nativeClaimable", [ctx.from]));
+    result.account.claimableGatewayNative = {
+      wei: gatewayClaimable, formatted: formatUnits(gatewayClaimable, 18),
+      ...(gatewayClaimable > 0n ? await claimInfo(ctx, ctx.from, ctx.from, gatewayClaimable, "gateway") : { worthClaiming: false }),
+      note: "BNB allocated to this recipient by Celery Gateway is held separately from Treasury market refunds and payouts.",
     };
     if (ctx.wheel) {
       const discovered = await discoverRequests(ctx, "wheel", ctx.from);
       result.account.wheel = {
-        celeryAllowanceToWheel: money(ctx, "celery", oldAllowances[oldSpenders.findIndex(([name]) => name === "wheel")]),
-        allowanceNote: "The wheel allowance is legacy; new spins use account.celeryGateway.allowance.",
         pendingSpins: await wheelPendingSpins(ctx, discovered.ids, progressFor),
         discovery: { status: discovered.status, ...(discovered.reason ? { reason: discovered.reason } : {}) },
       };
     }
-    const [code, registeredCode, inviter, ownBase, paid, burned] =
-      await Promise.all([
-        ctx.read("invites", "codeFor", [ctx.from]),
-        ctx.read("invites", "inviteCode", [ctx.from]),
-        ctx.read("invites", "inviterOf", [ctx.from]),
-        ctx.read("invites", "dailyOwnOutput", [ctx.from, day]),
-        ctx.read("invites", "dailyReferralPaid", [ctx.from, day]),
-        ctx.read("invites", "dailyReferralBurned", [ctx.from, day]),
-      ]);
-    const cap = (BigInt(ownBase) * BigInt(rates.dailyCapBps)) / 10000n;
-    result.account.referral = {
-      code,
-      registeredCode,
-      registered: !same(registeredCode, zeroHash),
-      shareableCode: same(registeredCode, zeroHash) ? null : registeredCode,
-      inviter,
-      dailyOwnBaseOutput: money(ctx, "celery", ownBase),
-      dailyReferralPaid: money(ctx, "celery", paid),
-      dailyReferralBurned: money(ctx, "celery", burned),
-      dailyCap: money(ctx, "celery", cap),
-      remainingCap: money(
-        ctx,
-        "celery",
-        cap > BigInt(paid) ? cap - BigInt(paid) : 0n,
-      ),
-      note: "Codes are usable only after registration. Paid/burned counters belong to this account as inviter; overflow burns immediately and cannot be recovered later",
-      ...(input.referralBaseUnits === undefined
-        ? {}
-        : {
-            preview: {
-              base: BigInt(input.referralBaseUnits),
-              ...referralQuote(
-                await ctx.read("invites", "previewReferral", [
-                  ctx.from,
-                  BigInt(input.referralBaseUnits),
-                ]),
-              ),
-            },
-          }),
-    };
+    const [code, registeredCode, inviter, qualified, pending, claimed, progress, boundTerms] = await Promise.all([
+      ctx.read("invites", "codeFor", [ctx.from]), ctx.read("invites", "inviteCode", [ctx.from]),
+      ctx.read("invites", "inviterOf", [ctx.from]), ctx.read("invites", "qualifiedInvites", [ctx.from]),
+      ctx.read("invites", "pendingCredits", [ctx.from]), ctx.read("invites", "claimedCredits", [ctx.from]),
+      ctx.read("invites", "groupProgress", [ctx.from]),
+      ctx.read("invites", "rewardTermsAtBinding", [ctx.from]),
+    ]);
+    result.account.referral = { code, registeredCode, registered: !same(registeredCode, zeroHash),
+      shareableCode: same(registeredCode, zeroHash) ? null : registeredCode, inviter,
+      qualifiedInvitees: qualified, pendingDrawCredits: pending, claimedDrawCredits: claimed,
+      progress: progress[0], target: progress[1], creditsPerGroup: progress[2],
+      bindingTerms: { groupSize: boundTerms[0], creditsPerGroup: boundTerms[1] },
+      note: "Claim all accrued credits when ready; credited draws expire at UTC midnight and require BNB. A new group uses the first qualifying invitee's saved binding terms." };
   }
   if (input.roundId !== undefined) {
     result.round = {
@@ -2355,7 +2082,6 @@ export async function inspect(ctx, input) {
     result.attributeSystem = { address: ctx.attributes, implementation, owner, changeDelaySeconds, epoch, upgradeReady,
       note: "The NFT owner controls attribute implementation upgrades and namespace writers. The reported delay is implementation-specific and future implementations may change it or stored attribute semantics. No gameplay module or wallet access is implied." };
   }
-  if (ctx.storedPacks && ctx.from) result.packs = await packInventory(ctx, input);
   result.pagination = {
     scope: input.tokenIds ? "explicit-IDs" : scope,
     total: count,
@@ -2365,8 +2091,6 @@ export async function inspect(ctx, input) {
         : null,
     note: "Enumeration includes live NFTs; explicit IDs can inspect burned history. Pages are not a complete inventory.",
   };
-  if ((input.fusionRequestIds || []).length)
-    must(ctx.fusionRandom, "MECHANICS", "Random fusion is not enabled on this deployment");
   if ((input.wheelRequestIds || []).length)
     must(ctx.wheel, "WHEEL_UNAVAILABLE", "This deployment has no CelWheel");
   for (const [key, module] of [
@@ -2385,61 +2109,27 @@ export async function inspect(ctx, input) {
           ["quantity", "creditedDay", "pending", "delivered"]) } : {}),
       })),
     );
-    if (ctx.queuedRandomness || (module === "mint" && ctx.queuedDraw))
-      for (const row of result[key]) if ([1, 2].includes(Number(row.status))) row.blockProgress = await progressFor(row.requestId);
+    for (const row of result[key]) if ([1, 2].includes(Number(row.status))) row.blockProgress = await progressFor(row.requestId);
   }
   result.tierUpgradeRequests = await Promise.all((input.tierUpgradeRequestIds || []).map(async id=>({
     requestId:String(id),...(await ctx.read("upgrade","getTierRequest",[BigInt(id)])),
   })));
-  if (ctx.queuedRandomness)
-    for (const row of result.tierUpgradeRequests) if ([1, 2].includes(Number(row.status))) row.blockProgress = await progressFor(row.requestId);
+  for (const row of result.tierUpgradeRequests) if ([1, 2].includes(Number(row.status))) row.blockProgress = await progressFor(row.requestId);
+  const inspectedMarket = marketTarget(ctx, input.marketAddress);
   result.offers = await Promise.all(
     (input.offerIds || []).map(async (id) => ({
       offerId: String(id),
-      ...offer(await ctx.read("market", "offers", [BigInt(id)])),
+      marketAddress: inspectedMarket,
+      retired: !same(inspectedMarket, ctx.addresses.market),
+      ...offer(await ctx.read("market", "offers", [BigInt(id)], inspectedMarket)),
     })),
   );
-  const pc = BigInt(input.poolCursor || 0),
-    pn =
-      pc < BigInt(poolCount)
-        ? Number(
-            BigInt(limit) < BigInt(poolCount) - pc
-              ? BigInt(limit)
-              : BigInt(poolCount) - pc,
-          )
-        : 0;
-  const pools =
-    input.pools ||
-    (await Promise.all(
-      Array.from({ length: pn }, (_, i) =>
-        ctx.read("factory", "poolAt", [pc + BigInt(i)]),
-      ),
-    ));
-  result.pools = await Promise.all(
-    pools.map(async (a) => {
-      const p = await loadPool(ctx, a);
-      return {
-        address: p.address,
-        feeBps: p.feeBps,
-        protocolFeeBps: 1,
-        reserves: struct(await p.read("reserves"), ["celeryRaw", "usdtRaw"]),
-        totalShares: await p.read("totalSupply"),
-        ...(ctx.from ? { shares: await p.read("balanceOf", [ctx.from]) } : {}),
-        ...(input.poolActivity ? { recentActivity: await poolActivity(ctx, p.address) } : {}),
-      };
-    }),
-  );
-  result.poolPagination = {
-    total: poolCount,
-    nextCursor:
-      !input.pools && pc + BigInt(pn) < BigInt(poolCount)
-        ? pc + BigInt(pn)
-        : null,
-  };
   result.treasury = {
     owner: await ctx.read("treasury", "owner"),
+    vault: ctx.addresses.vault ?? null,
+    vaultOwner: ctx.addresses.vault ? await ctx.read("vault", "owner") : null,
     assets: await Promise.all(
-      ["bnb", "usdt", "celery"].map(async (k) => ({
+      ["bnb", "celery"].map(async (k) => ({
         asset: k,
         protocolBalance: await ctx.read("treasury", "protocolBalance", [
           marketAsset(ctx, k),
@@ -2452,14 +2142,14 @@ export async function inspect(ctx, input) {
       })),
     ),
     ...(input.includeFeeSources ? { sources: await treasurySources(ctx) } : {}),
-    note: "Set includeFeeSources=true for bounded source accounting. Source numbers are Treasury FeeSource values; protocol earned excludes burn, LP, wheel and native recipient shares.",
+    note: "Protocol income is held by the separately owned vault; pending escrow and claims remain in the gameplay custody module. Source numbers are GameTreasury FeeSource values.",
   };
   result.nativeFeePolicies = await Promise.all([[0, "mint"], [1, "market"]].map(async ([source, name]) => {
-    const [version, recipient, recipientBps] = await ctx.read("feeRouter", "currentNativeFeePolicy", [source]);
+    const [version, recipient, recipientBps] = await ctx.read("gateway", "currentNativeFeePolicy", [source]);
     return { source, name, version, recipient, recipientBps, treasuryBps: 10000 - Number(recipientBps) };
   }));
-  result.routerNative = { totalClaimable: await ctx.read("feeRouter", "totalNativeClaimable"),
-    balance: await ctx.client.getBalance({ address: ctx.addresses.feeRouter, blockNumber: ctx.blockNumber }) };
+  result.gatewayNative = { totalClaimable: await ctx.read("gateway", "totalNativeClaimable"),
+    balance: await ctx.client.getBalance({ address: ctx.addresses.gateway, blockNumber: ctx.blockNumber }) };
   result.marketFees = {
     mode: await ctx.read("market", "feeMode"),
     bps: await ctx.read("market", "feeBps"),
@@ -2467,12 +2157,12 @@ export async function inspect(ctx, input) {
     fixedCeleryRaw: await ctx.read("market", "fixedCelery"),
   };
   result.feePolicies = await Promise.all(Object.entries(ROUTED_FEES).filter(([module]) => module !== "wheel" || ctx.wheel).map(async ([module, spec]) => {
-    const [version, burnBps, wheelBps] = await ctx.read("feeRouter", "currentFeePolicy", [spec.routerSource]);
+    const [version, burnBps, wheelBps] = await ctx.read("gateway", "currentFeePolicy", [spec.gatewaySource]);
     const [wheelReserve, fundingDeferred] = await Promise.all([
-      ctx.read("feeRouter", "wheelFeeReserve", [spec.routerSource]),
-      ctx.read("feeRouter", "wheelFundingDeferred", [spec.routerSource]),
+      ctx.read("gateway", "wheelFeeReserve", [spec.gatewaySource]),
+      ctx.read("gateway", "wheelFundingDeferred", [spec.gatewaySource]),
     ]);
-    return { module, routerSource: spec.routerSource, treasurySource: spec.treasurySource, version, burnBps, wheelBps,
+    return { module, gatewaySource: spec.gatewaySource, treasurySource: spec.treasurySource, version, burnBps, wheelBps,
       treasuryBps: 10000 - Number(burnBps) - Number(wheelBps), wheelReserve, fundingDeferred,
       ...(module === "wheel" ? { wheelShare: "retained-in-pool" } : {}) };
   }));
@@ -2486,7 +2176,7 @@ export async function inspect(ctx, input) {
     if (result.account) result.account.arena = view.account;
   } else if (input.matchIds?.length) throw new AgentError("ARENA_UNAVAILABLE", "This deployment has no arena");
   result.upgrade = {
-    feeSource: 4,
+    feeSource: 3,
     feesBySourceQuality: await Promise.all(
       Array.from({ length: 4 }, async (_, quality) => ({
         sourceQuality: quality,
@@ -2498,41 +2188,48 @@ export async function inspect(ctx, input) {
     ),
     treasuryTotals: Object.fromEntries(
       await Promise.all(
-        ["grossFee", "settledFee", "refundedFee", "burnedFee"].map(
+        ["grossFee", "settledFee", "burnedFee"].map(
           async (name) => [
             name,
-            await ctx.read("treasury", name, [ctx.addresses.celery, 4]),
+            await ctx.read("treasury", name, [ctx.addresses.celery, 3]),
           ],
         ),
       ),
     ),
-    note: ctx.queuedRandomness
-      ? "Three matching NFTs and the fee are locked, then the queue settles automatically using a fixed future block. Requests cannot refund."
-      : ctx.instantRandomness
-      ? "Three matching NFTs burn and one higher-quality NFT is minted in the request transaction; the saved CELERY fee policy routes the fee through Celery Gateway. The block-based seed is predictable and can be influenced."
-      : "Three distinct owned unlocked NFTs of the same quality and position become one higher-quality NFT; current odds are read from the contract and saved at request. Highest quality cannot upgrade. The fee and its burn rate are fixed when requested.",
+    note: "Three matching NFTs and the fee are locked, then the queue settles automatically using a fixed future block. Requests cannot refund.",
   };
   const tierOdds=await Promise.all(Array.from({length:9},(_,i)=>ctx.read("upgrade","tierSuccessBps",[i+2]))).catch(()=>null);
   const tierFeeBps = await ctx.read("upgrade", "tierFeeBps");
   const rulesVersion = await ctx.read("rules", "configVersion");
   const growthBounds = (await ctx.read("rules", "growthBounds", [rulesVersion])).map(Number);
   const [celeryFeeBurnBps, celeryFeeWheelBps] = await ctx.read("upgrade", "feeDistributionBps");
-  result.tierUpgrade={available:tierOdds!==null,successBpsByTargetT2ToT10:tierOdds,feeSource:4, tierFeeBps, celeryFeeBurnBps, celeryFeeWheelBps, rulesVersion,
+  result.tierUpgrade={available:tierOdds!==null,successBpsByTargetT2ToT10:tierOdds,feeSource:3, tierFeeBps, celeryFeeBurnBps, celeryFeeWheelBps, rulesVersion,
     feeFormula:"ceil(main base CELERY * target T * tierFeeBps / 10000, to 0.01 CELERY)",
     materialRule:"tokenIds[0] is the preserved main; two other same-quality same-T cards; any positions",
-    settlement:ctx.queuedRandomness ? "Both outcomes consume the materials and fee. The queue settles automatically; requests cannot refund." : "Both outcomes consume the materials and full fee; the burn rate is fixed when requested. Success raises main T and battle Power/ATK/DEF/SPD; failure keeps all values. No CELERY payout. Missing randomness after24h allows full refund.",
+    settlement:"Both outcomes consume the materials and fee. The queue settles automatically; requests cannot refund.",
     battleGrowth:{stepRangeBps:growthBounds,independentAttributes:["ATK","DEF","SPD"],formula:"Each success adds an independent configured fraction of each base attribute; displayed stat = floor(base * saved cumulative multiplier / 10000) + saved reforge offset. Reforge preserves the current total. Power=floor(baseP * (ATK+DEF+SPD)/1000). Combat normalizes the grown attributes to1000.",onchain:"NFT getToken exposes growth attributes and reforge offsets; experimental battleRules interprets them"},
     requestGetter:"upgrade.getTierRequest",qualityUpgradeTWeightsBps:await ctx.read("rules","upgradeSetWeights").catch(()=>null)};
   return result;
+}
+
+function redactDirectRpc(value) {
+  if (typeof value !== "string" || !process.env.CELERY_AGENT_RPC_URL) return value;
+  try {
+    const raw = process.env.CELERY_AGENT_RPC_URL, parsed = new URL(raw);
+    let result = value.replaceAll(raw, `${parsed.origin}/[redacted]`).replaceAll(parsed.href, `${parsed.origin}/[redacted]`);
+    for (const secret of [...parsed.searchParams.values(), ...parsed.pathname.split("/")])
+      if (secret.length >= 16) result = result.replaceAll(secret, "[redacted]");
+    return result;
+  } catch { return value; }
 }
 
 export function errorInfo(error, fallback = "RPC_OR_CONFIGURATION") {
   const d = error.walk?.((e) => e?.data?.errorName)?.data;
   return {
     code: d?.errorName || error.code || fallback,
-    message: error.shortMessage || error.message,
+    message: redactDirectRpc(error.shortMessage || error.message),
     ...(d?.args ? { args: d.args } : {}),
-    ...(error.details ? { details: error.details } : {}),
+    ...(error.details ? { details: redactDirectRpc(error.details) } : {}),
   };
 }
 
@@ -2554,7 +2251,7 @@ function battleError(error) {
     InvalidExpiry: "INVALID_EXPIRY", NotYet: "NOT_YET", NothingToClaim: "NOTHING_TO_CLAIM", InvalidState: "SEASON_STATE", NotFinal: "SEASON_STATE",
     NotFrozen: "NOT_FROZEN", NotEnoughQualified: "NOT_ENOUGH_QUALIFIED", WrongCount: "WRONG_COUNT", NoFraud: "NO_FRAUD",
     InvalidProof: "BAD_PROOF", BadIndex: "BAD_PROOF", ChallengeClosed: "CHALLENGE_CLOSED", ChallengeOpen: "CHALLENGE_OPEN",
-    AlreadyClaimed: "ALREADY_CLAIMED", InvalidGenesMask: "GMASK", ReforgeExhausted: "GENES_EXHAUSTED", SeasonNotBound: "ARENA_UNAVAILABLE" };
+    AlreadyClaimed: "ALREADY_CLAIMED", ReforgeExhausted: "REFORGE_EXHAUSTED", SeasonNotBound: "ARENA_UNAVAILABLE" };
   return decoded && codes[decoded.errorName] ? { ...errorInfo(error, "SIMULATION_FAILED"), code: codes[decoded.errorName], errorName: decoded.errorName,
     ...(decoded.args ? { args: decoded.args } : {}) } : null;
 }
@@ -2563,9 +2260,9 @@ function battleError(error) {
 // HOOK_REVERT: the action is not allowed right now. Exits are never hookable and keep their normal codes.
 async function hookRevert(ctx, op, step, error) {
   const battle = battleError(error);
-  if (battle && (ARENA_OPERATIONS.has(op) || ["requestReforgeGenes", "requestUnifiedReforge"].includes(op) || battle.code === "BLACKLISTED")) return battle;
+  if (battle && (ARENA_OPERATIONS.has(op) || op === "requestUnifiedReforge" || battle.code === "BLACKLISTED")) return battle;
   if (!HOOKED.has(op) || step.role !== "main") return null;
-  const key = step.contract === "pool" ? "factory" : step.contract;
+  const key = step.contract;
   const decoded = error?.walk?.((e) => e?.data?.errorName)?.data?.errorName;
   if (decoded && decoded !== "Error" && decoded !== "Panic") return null;
   let hook;
@@ -2763,18 +2460,8 @@ async function creditClaimInfo(ctx, source, account, amount) {
   try {
     const price = BigInt(await ctx.client.getGasPrice()), gasWei = gas * price;
     result.estimatedGasWei = String(gasWei);
-    must(ctx.addresses.factory, "POOLS_DISABLED", "No pool price reference is available in this deployment");
-    const pool = await ctx.read("factory", "poolForFee", [30]);
-    await loadPool(ctx, pool);
-    const reserves = struct(await ctx.read("pool", "reserves", [], pool), ["cel", "usd"]);
-    must(BigInt(reserves.cel) > 0n && BigInt(reserves.usd) > 0n, "POOL", "Empty price reference pool");
-    const oracle = await ctx.read("mint", "oracle"), quote = await ctx.read("oracle", "quoteWei", [WAD], oracle);
-    const weiPerDollar = BigInt(quote[0]), usdScale = 10n ** BigInt(ctx.tokens.usdt.decimals);
-    const numerator = 2n * gasWei * usdScale * BigInt(reserves.cel), denominator = weiPerDollar * BigInt(reserves.usd);
-    const threshold = (numerator + denominator - 1n) / denominator;
-    Object.assign(result, { thresholdUnits: String(threshold), worthClaiming: amount >= threshold,
-      assumptions: ["Estimated gas; BNB/USD oracle and current 30bps pool reserve ratio convert gas to CELERY; prices may change"] });
-  } catch (e) { result.warning = `CELERY/native gas comparison unavailable: ${errorInfo(e).message}`; }
+    result.warning = "CELERY/native gas comparison is unavailable without a market price.";
+  } catch (e) { result.warning = `Gas estimate unavailable: ${errorInfo(e).message}`; }
   return result;
 }
 
@@ -2907,7 +2594,10 @@ async function arenaAdvice(ctx, inventory) {
   const maxReforges = Number(await ctx.read("rules", "maxReforges"));
   for (const token of inventory.tokens.filter((t) => t.usable && t.genes && t.rerollsUsed < maxReforges).slice(0, 3)) {
     genesReforge.push({ tokenId: String(token.tokenId), basePower: token.genes.P, basePowerUnchanged: true, effectivePowerMayChange: true, synRangePermille: [0, Math.min(Number(cfg.synCap), Number(cfg.resBonus) + Number(cfg.roleBonus))],
-      quotes: await Promise.all([0, 1, 2].map(async (gmask) => ({ gmask, fee: money(ctx, "celery", await ctx.read("reforge", "quoteReforgeGenes", [token.tokenId, gmask])) }))),
+      quotes: await Promise.all([0, 1, 2].map(async (gmask) => {
+        const mask = (1 << Number(token.capacity)) - 1 | (gmask & 1 ? 0x38 : 0) | (gmask & 2 ? 0x40 : 0);
+        return { mask, fee: money(ctx, "celery", await ctx.read("reforge", "quoteUnifiedReforge", [token.tokenId, mask, false])) };
+      })),
       note: "Base P and saved T growth stay fixed; changing weights may change effective P. Genes and affix reforges share the current limit" });
   }
   for (const l of selected.lineups) { const w = await listedWarning(ctx, l.tokenIds); if (w) l.warnings = [w]; }
@@ -2925,27 +2615,14 @@ export async function prepare(ctx, input) {
   const op = input.operation,
     steps = [],
     details = {};
-  if (["createPoolAndAdd", "addLiquidity", "removeLiquidity", "swapExactIn"].includes(op) ||
-      (op === "approveToken" && ["factory", "pool"].includes(input.spender)))
-    must(ctx.addresses.factory, "POOLS_DISABLED", "Liquidity pools are unavailable in this deployment");
-  if ((ctx.queuedRandomness && ["claimMint", "openPacks", "finishReforge", "finishUpgrade", "finishTierUpgrade", "finishMerge", "finishSpin"].includes(op))
-      || (ctx.queuedDraw && ["claimMint", "openPacks"].includes(op)))
-    throw new AgentError("QUEUE_ONLY", "The settlement queue finishes this request; direct completion is unavailable");
-  if ((ctx.queuedRandomness && INSTANT_RANDOM_OPERATIONS.has(op)) || (ctx.queuedDraw && DRAW_OPERATIONS.has(op)))
+  if (["requestMerge", "recycle"].includes(op))
+    must(await ctx.read("celery", "isMinter", [ctx.addresses.fusion]),
+      "MINTER_DISABLED", "Fusion is not currently authorized to mint CELERY");
+  if (QUEUED_OPERATIONS.has(op))
     details.randomness = { mode: "queued-block", futureBlockDelay: 1, note: "The request commits first; the target is the next block and the queue can settle after that block. No refund. Block producers can influence the hash." };
-  else if (ctx.storedPacks && DRAW_OPERATIONS.has(op))
-    details.randomness = { mode: "stored-packs", futureBlockDelay: 2, note: "Purchase commits payment before a fixed future block. An independent recorder saves that block hash within 256 blocks. Open separately; never auto-open from a purchase authorization. Block producers can influence entropy; recorder downtime can allow selective refunds." };
-  else if (ctx.instantRandomness && INSTANT_RANDOM_OPERATIONS.has(op))
-    details.randomness = { mode: "instant-block", predictable: true, note: "Public block-based pseudorandomness can be predicted and influenced; the result settles in this transaction." };
-  if (op === "requestMintPayment" || op === "requestMintPaymentWithInvite")
-    must(
-      Number(input.mode) === 0,
-      "INPUT",
-      "Draws require mode0 BNB; CELERY buys separate daily draw credits",
-    );
   const reprepareInput = {
     ...input,
-    baseUrl: input.baseUrl || ctx.baseUrl,
+    ...((input.baseUrl || ctx.baseUrl) ? { baseUrl: input.baseUrl || ctx.baseUrl } : {}),
     from: ctx.from,
   };
   const pin = (key, value) => {
@@ -3022,7 +2699,7 @@ export async function prepare(ctx, input) {
       spender,
       allowanceUnits: allowance,
       ...(unlimitedGateway ? { approvalWhenNeeded: "unlimited", approvalAmountUnits: String(MAX), approvalCanBeRevoked: true,
-        approvalTarget: "Celery Gateway", note: "This unlimited allowance is reusable across supported gameplay and can be revoked. The Router is upgradeable; old approvals remain active until separately revoked." } : {}),
+        approvalTarget: "Celery Gateway", note: "This unlimited allowance is reusable across supported gameplay and can be revoked. Celery Gateway is upgradeable; old approvals remain active until separately revoked." } : {}),
     });
     if (allowance >= amount) return;
     if (unlimitedGateway) {
@@ -3032,7 +2709,7 @@ export async function prepare(ctx, input) {
     if (allowance > 0n) add(asset, "approve", [spender, 0n], "reset-approval");
     add(asset, "approve", [spender, amount], "exact-approval");
   };
-  const gatewayApproval = (amount) => payApproval("celery", ctx.addresses.feeRouter, amount, true);
+  const gatewayApproval = (amount) => payApproval("celery", ctx.addresses.gateway, amount, true);
   const live = async (id, unlocked = true) => {
     const n = await nftState(ctx, id);
     must(
@@ -3056,26 +2733,6 @@ export async function prepare(ctx, input) {
   const transferable = (n) => must(BigInt(n.recycleUntil ?? 0) <= ctx.timestamp,
     "DRAW_TRADE_LOCKED", "New draws cannot be listed, offered on or transferred until the recycle window ends",
     { availableAt: n.recycleUntil });
-  const approved = async (n) =>
-    same(
-      await ctx.read("nft", "getApproved", [n.tokenId]),
-      ctx.addresses.market,
-    ) ||
-    (await ctx.read("nft", "isApprovedForAll", [
-      ctx.from,
-      ctx.addresses.market,
-    ]));
-  const revivable = async (n) => {
-    const l = listing(await ctx.read("market", "listings", [n.tokenId]));
-    const candidate = !n.locked &&
-      !n.upgradeLocked &&
-      same(l.seller, ctx.from) &&
-      BigInt(l.price) > 0n &&
-      BigInt(l.nftRevision) === BigInt(n.revision) &&
-      BigInt(l.expiry) > ctx.timestamp;
-    if (!candidate || await ctx.read("market", "isListed", [n.tokenId])) return null;
-    return l;
-  };
   const fee = async (asset, price, savedFee) => {
     const charge = BigInt(savedFee ?? await ctx.read("market", "feeFor", [marketAsset(ctx, asset), price]));
     return {
@@ -3091,7 +2748,7 @@ export async function prepare(ctx, input) {
       note: saved ? "This order keeps its original native fee policy." : "Preview uses the current policy; the transaction saves the policy at execution." };
   };
   const currentNativeFee = async (source, amount) => {
-    const [version, recipient, bps] = await ctx.read("feeRouter", "currentNativeFeePolicy", [source]);
+    const [version, recipient, bps] = await ctx.read("gateway", "currentNativeFeePolicy", [source]);
     return nativeFeeDetails(amount, version, recipient, bps, false);
   };
   const savedMarketNativeFee = async (kind, id, amount) => {
@@ -3121,7 +2778,8 @@ export async function prepare(ctx, input) {
       "SLIPPAGE",
       `${label} is below the user's minimum; do not relax it`,
     );
-  const isAgent = await ctx.read("gate", "isEligible", [ctx.from]).catch(() => null);
+  // Ordinary operations do not consult an identity adapter.
+  const isAgent = GATED.has(op) ? await agentEligibility(ctx, "arena") : null;
   if (ARENA_OPERATIONS.has(op)) must(ctx.arena && ctx.season && ctx.battleRules, "ARENA_UNAVAILABLE", "This deployment has no complete arena");
   if (GATED.has(op))
     must(
@@ -3337,32 +2995,12 @@ export async function prepare(ctx, input) {
       add("reforge", op, [id, mask, BigInt(n.revision), maximum, input.positiveOnly]);
       break;
     }
-    case "requestReforgeGenes": {
-      const n = await owned(id), gmask = Number(input.gmask);
-      must([0, 1, 2].includes(gmask), "GMASK", "gmask must be 0, 1 or 2");
-      const maximumUses = Number(await ctx.read("rules", "maxReforges"));
-      must(Number(n.rerollsUsed) < maximumUses, "GENES_EXHAUSTED", "Genes and affix reforges share the current limit");
-      pin("expectedRevision", n.revision);
-      const [quote, free, growth] = await Promise.all([
-        ctx.read("reforge", "quoteReforgeGenes", [id, gmask]),
-        ctx.read("reforge", "freeProtectionCount"),
-        ctx.read("reforge", "protectionGrowthBps"),
-      ]);
-      const charge = BigInt(quote), maximum = capFee(charge);
-      const protectedCount = Number(n.traits.capacity) + (gmask & 1 ? 3 : 0) + (gmask & 2 ? 1 : 0);
-      details.reforgeGenes = { gmask, genes: decodeGenes(n.traits.genes), fee: money(ctx, "celery", charge), rerollsLeft: maximumUses - Number(n.rerollsUsed),
-        protectedCount, freeProtectionCount: Number(free), extraProtectionCount: Math.max(0, protectedCount - Number(free)), protectionGrowthBps: Number(growth),
-        protection: ["none", "weights", "element"][gmask], pKeeps: true, sharedLimit: maximumUses,
-        note: "Base P and T growth stay fixed; effective P can change with weights. Shares the current completed-reroll limit. Battle changes must predate an accepted challenge" };
-      await gatewayApproval(charge);
-      add("reforge", op, [id, gmask, BigInt(n.revision), maximum]);
-      break;
-    }
     case "registerInviteCode": {
-      const [code, registeredCode, inviter] = await Promise.all([
+      const [code, registeredCode, inviter, groupSize, creditsPerGroup] = await Promise.all([
         ctx.read("invites", "codeFor", [ctx.from]),
         ctx.read("invites", "inviteCode", [ctx.from]),
         ctx.read("invites", "inviterOf", [ctx.from]),
+        ctx.read("invites", "groupSize"), ctx.read("invites", "creditsPerGroup"),
       ]);
       const parentCode = input.parentCode;
       const parent = same(parentCode, zeroHash)
@@ -3384,8 +3022,8 @@ export async function prepare(ctx, input) {
         parentCode,
         inviter: parent,
         parentIsPermanent: true,
-        firstMergeRegistersRoot: true,
-        note: "Registration permanently fixes the parent; the first merge automatically registers an unregistered account as a root",
+        currentTerms: { groupSize, creditsPerGroup },
+        note: "Registration permanently fixes the parent and snapshots the then-current terms. A group already in progress keeps its own terms; a new group uses its first qualifying member's binding terms. Terms may change before this transaction is mined.",
       };
       if (!same(registeredCode, zeroHash)) {
         must(
@@ -3398,11 +3036,28 @@ export async function prepare(ctx, input) {
       add("invites", "registerInviteCode", [parentCode]);
       break;
     }
+    case "claimInviteCredits": {
+      const pending = BigInt(await ctx.read("invites", "pendingCredits", [ctx.from]));
+      must(pending > 0n, "NOTHING_TO_CLAIM", "No invitation credits are ready to claim");
+      details.invitation = { pending, expiresAt: (BigInt(await ctx.read("mint", "currentDay")) + 1n) * 86400n,
+        note: "Claims all accumulated credits for the current UTC day. Drawing still costs BNB." };
+      add("invites", "claimAllCredits", []);
+      break;
+    }
+    case "syncInvitee": {
+      const [inviter, qualified, baseline, completed] = await Promise.all([
+        ctx.read("invites", "inviterOf", [input.player]), ctx.read("invites", "isQualified", [input.player]),
+        ctx.read("invites", "drawsAtBinding", [input.player]), ctx.read("mint", "completedDraws", [input.player]),
+      ]);
+      must(!same(inviter, zeroAddress) && !qualified && BigInt(completed) > BigInt(baseline),
+        "INVITE_INELIGIBLE", "This invitee has no unrecorded qualifying draw");
+      details.invitation = { player: input.player, inviter, baseline, completed };
+      add("invites", "syncInvitee", [input.player]);
+      break;
+    }
     case "approveToken": {
-      const spender =
-        input.spender === "pool"
-          ? (await loadPool(ctx, input.pool)).address
-          : ctx.addresses[input.spender];
+      must(ctx.addresses[input.asset], "ASSET", `${input.asset} is not configured in this deployment`);
+      const spender = ctx.addresses[input.spender];
       must(spender, "DEPLOYMENT", `Approval target ${input.spender} is not configured`);
       const current = BigInt(
           await ctx.read(input.asset, "allowance", [ctx.from, spender]),
@@ -3421,24 +3076,7 @@ export async function prepare(ctx, input) {
       break;
     }
     case "approveNft": {
-      const n = await owned(id, false);
-      if (input.approved !== false && !(await approved(n))) {
-        const old = await revivable(n);
-        must(
-          !old,
-          "LISTING_REVIVAL",
-          "Prepare cancelListing, confirm its receipt, then prepare the original approveNft",
-          {
-            listing: old,
-            cancelInput: {
-              baseUrl: ctx.baseUrl,
-              from: ctx.from,
-              operation: "cancelListing",
-              tokenId: String(id),
-            },
-          },
-        );
-      }
+      await owned(id, false);
       add("nft", "approve", [
         input.approved === false ? zeroAddress : ctx.addresses.market,
         id,
@@ -3491,7 +3129,7 @@ export async function prepare(ctx, input) {
       const fee = BigInt(await ctx.read("tasks", "quoteDrawCredits", [ctx.from, day, quantity]));
       const maximum = capFee(fee);
       const [bought, remaining] = await ctx.read("tasks", "drawCredits", [ctx.from, day]);
-      const [version, burnBps, wheelBps] = await ctx.read("feeRouter", "currentFeePolicy", [0]);
+      const [version, burnBps, wheelBps] = await ctx.read("gateway", "currentFeePolicy", [0]);
       const burn = fee * BigInt(burnBps) / 10000n, wheel = fee * BigInt(wheelBps) / 10000n;
       details.drawCredits = { day, quantity, bought, remaining, fee: money(ctx, "celery", fee),
         feePolicy: { version, burnBps, wheelBps, burned: money(ctx, "celery", burn),
@@ -3501,11 +3139,8 @@ export async function prepare(ctx, input) {
       add("mint", "buyDrawCredits", [quantity, BigInt(day), maximum]);
       break;
     }
-    case "requestMint":
-    case "requestMintPayment":
-    case "requestMintPaymentWithInvite": {
-      if (ctx.queuedDraw) must(await ctx.read("random", "allowedConsumers", [ctx.addresses.mint]), "DRAW_RESERVATIONS_DISABLED", "New draws are disabled; existing requests can still settle");
-      if (ctx.storedPacks) must(await ctx.read("random", "allowedConsumers", [ctx.addresses.packs]), "PACK_RESERVATIONS_DISABLED", "New pack purchases are disabled; existing packs remain recordable and openable");
+    case "requestMint": {
+      must(await ctx.read("random", "allowedConsumers", [ctx.addresses.mint]), "DRAW_RESERVATIONS_DISABLED", "New draws are disabled; existing requests can still settle");
       const r = await ctx.read("mint", "getRound", [Number(input.roundId)]);
       must(
         !r.paused &&
@@ -3522,41 +3157,6 @@ export async function prepare(ctx, input) {
       details.pack.holdThreshold = money(ctx, "celery", holdThreshold);
       details.pack.walletBalance = money(ctx, "celery", holdBalance);
       must(BigInt(holdBalance) >= BigInt(holdThreshold), "PACK_LOCKED", "The wallet does not meet this pack's current CELERY holding requirement", details.pack);
-      const payment = op !== "requestMint";
-      const invite = op === "requestMintPaymentWithInvite";
-      if (invite) {
-        // Zero skips registration; an already registered caller keeps the inviter (code ignored); unknown or self reverts the draw.
-        const parentCode = input.parentCode;
-        const [parent, registeredCode, currentInviter] = await Promise.all([
-          same(parentCode, zeroHash)
-            ? zeroAddress
-            : ctx.read("invites", "codeOwner", [parentCode]),
-          ctx.read("invites", "inviteCode", [ctx.from]),
-          ctx.read("invites", "inviterOf", [ctx.from]),
-        ]);
-        must(
-          !same(registeredCode, zeroHash) || same(parentCode, zeroHash) || !same(parent, zeroAddress),
-          "INVITE_CODE",
-          "Parent code must already be registered on this deployment",
-        );
-        must(
-          !same(registeredCode, zeroHash) || !same(parent, ctx.from),
-          "INVITE_CODE",
-          "An account cannot invite itself",
-        );
-        details.referral = {
-          parentCode,
-          inviter: same(registeredCode, zeroHash) ? parent : currentInviter,
-          alreadyRegistered: !same(registeredCode, zeroHash),
-          currentInviter,
-          parentIsPermanent: true,
-          note: same(parentCode, zeroHash)
-            ? "Zero parentCode skips registration"
-            : !same(registeredCode, zeroHash)
-              ? "Account is already registered: its inviter stays unchanged and parentCode is ignored"
-              : "The same transaction permanently binds this account to the inviter before drawing",
-        };
-      }
       const day = await ctx.read("mint", "currentDay");
       const [state, allowance, extraState, extraAllowance, attempts, credits] =
         await Promise.all([
@@ -3589,22 +3189,14 @@ export async function prepare(ctx, input) {
         "Quantity exceeds available task slots plus extra credits; claim tasks, buy credits or earn Wheel rewards",
         details.quota,
       );
-      const q = (payment ? paymentQuote : mintQuote)(
-        await ctx.read("mint", payment ? "quoteMintPayment" : "quoteMint", [
-          ctx.from,
-          Number(input.roundId),
-          Number(input.quantity),
-          ...(payment ? [Number(input.mode)] : []),
-        ]),
-      );
+      const q = mintQuote(await ctx.read("mint", "quoteMint", [ctx.from, Number(input.roundId), Number(input.quantity)]));
       pin("expectedDay", q.day);
       pin("expectedRoundVersion", q.version);
       pin("expectedWorkNonce", q.nonce);
       // Ordinary draws are paid in native BNB (msg.value). The contract re-quotes at execution, rejects if the
       // price moved above maxFeeWei, and refunds any value above the final quote in the same transaction.
-      const bnb = BigInt(payment ? q.bnbFee : q.fee);
+      const bnb = BigInt(q.fee);
       details.nativeFeePolicy = await currentNativeFee(0, bnb);
-      const cel = BigInt(payment ? q.celeryFee : 0);
       const maximum = capFee(bnb, "maxFeeWei", (bnb * 102n) / 100n);
       let value = 0n;
       if (bnb > 0n) {
@@ -3628,209 +3220,20 @@ export async function prepare(ctx, input) {
           note: "native msg.value, no ERC20 approval; excess above the final quote is refunded in the same transaction",
         });
       }
-      const maxCelery = payment ? capFee(cel, "maxCeleryFeeUnits") : 0n;
       details.quote = q;
       details.round = r;
       details.work = await work(ctx, { ...input, ...reprepareInput });
       reprepareInput.challenge = details.work.challenge;
       reprepareInput.proofNonce = String(details.work.proofNonce);
-      if (cel > 0n) await gatewayApproval(cel);
-      add(invite ? "invites" : "mint", op, [
+      add("mint", op, [
         Number(input.roundId),
         Number(input.quantity),
-        ...(payment ? [Number(input.mode)] : []),
         BigInt(q.day),
         Number(q.version),
         BigInt(q.nonce),
         details.work.proofNonce,
         maximum,
-        ...(payment ? [maxCelery] : []),
-        ...(invite ? [input.parentCode] : []),
-      ], "main", invite ? ctx.addresses.invites : ctx.addresses.mint, value);
-      break;
-    }
-    case "openPacks":
-    case "recordPacks": {
-      must(ctx.storedPacks, "PACKS_UNAVAILABLE", "This deployment does not support stored packs");
-      const ids = input.requestIds.map(BigInt);
-      const batches = await Promise.all(ids.map((id) => ctx.read("packs", "getBatch", [id])));
-      for (const [i, p] of batches.entries()) {
-        const recordable = Number(p.status) === 1 && ctx.blockNumber > BigInt(p.batch.targetBlock) && ctx.blockNumber < BigInt(p.batch.targetBlock) + 256n;
-        must(Number(p.status) === 2 || recordable, "PACK_STATE", "Pack result is not ready or its fixed recording window has expired");
-        if (op === "openPacks") {
-          must(same(p.batch.buyer, ctx.from), "SIGNER", "Only the pack owner can open it");
-          must(BigInt(input.quantities[i]) <= BigInt(p.batch.quantity) - BigInt(p.batch.opened), "PACK_STATE", "Quantity exceeds remaining packs");
-        }
-      }
-      details.packs = batches;
-      details.note = op === "openPacks" ? "Opens the next fixed indices, starts each NFT recycle/trade-lock window, and settles the whole batch fee on first opening. No new purchase fee." : "Records only the already designated block; cannot choose entropy or open cards.";
-      if (op === "openPacks") add("packs", "claimBatch", [ids, input.quantities.map(Number)]);
-      else add("random", "recordBatch", [ids]);
-      break;
-    }
-    case "claimMint":
-    case "refundMint":
-    case "finishReforge":
-    case "refundReforge":
-    case "finishUpgrade":
-    case "refundUpgrade":
-    case "finishTierUpgrade":
-    case "refundTierUpgrade":
-    case "finishMerge":
-    case "cancelMerge":
-    case "finishSpin":
-    case "cancelSpin": {
-      const module = ["claimMint", "refundMint"].includes(op)
-          ? "mint"
-          : ["finishMerge", "cancelMerge"].includes(op)
-            ? "fusion"
-          : ["finishSpin", "cancelSpin"].includes(op)
-            ? "wheel"
-          : ["finishUpgrade", "refundUpgrade", "finishTierUpgrade", "refundTierUpgrade"].includes(op)
-            ? "upgrade"
-            : "reforge";
-      if (module === "fusion") must(ctx.fusionRandom, "MECHANICS", "Random fusion is not enabled on this deployment");
-      if (module === "wheel") must(ctx.wheel, "WHEEL_UNAVAILABLE", "This deployment has no CelWheel");
-      const isTier = ["finishTierUpgrade","refundTierUpgrade"].includes(op);
-      const reqId = BigInt(input.requestId), r = await ctx.read(module, isTier ? "getTierRequest" : "getRequest", [reqId]);
-      const refund = op.startsWith("refund") || op === "cancelMerge" || op === "cancelSpin";
-      if ((ctx.queuedRandomness || (ctx.queuedDraw && module === "mint")) && refund) throw new AgentError("NO_REFUND", "Queued requests cannot be refunded or cancelled");
-      if (ctx.storedPacks && module === "mint") {
-        const p = await ctx.read("packs", "getBatch", [reqId]);
-        if (refund) must(Number(p.status) === 5, "PACK_STATE", "Refund requires an expired, never-recorded pack batch");
-        else {
-          must(same(p.batch.buyer, ctx.from), "SIGNER", "Only the pack owner can open it");
-          must(Number(p.status) === 2 || (Number(p.status) === 1 && ctx.blockNumber > BigInt(p.batch.targetBlock) && ctx.blockNumber < BigInt(p.batch.targetBlock) + 256n), "PACK_STATE", "Fixed entropy is not ready or has expired");
-        }
-        details.packs = [p];
-        details.note = refund ? "Refund to the original payer; no replacement seed" : "Open all remaining packs in this batch; starts each new NFT recycle window";
-        add("mint", op, [reqId]);
-        break;
-      }
-      if (refund)
-        must(
-          Number(r.status) === 1 &&
-            ctx.timestamp >=
-              BigInt(r.createdAt) +
-                BigInt(await ctx.read(module, "REFUND_DELAY")),
-          "REQUEST_STATE",
-          "Only pending requests at or after the 24h deadline are refundable",
-        );
-      else if (ctx.queuedRandomness) {
-        const [, target] = await ctx.read("random", "futureRequests", [reqId]);
-        const seed = BigInt(await ctx.read("random", "seedOf", [reqId]));
-        must(Number(r.status) === 1 && (seed !== 0n || (ctx.blockNumber > BigInt(target) && ctx.blockNumber < BigInt(target) + 256n)),
-          "REQUEST_STATE", "The queued request is waiting for its fixed block or historical-hash recovery");
-      } else
-        must(
-          Number(r.status) === 2,
-          "REQUEST_STATE",
-          "Finalization requires random-ready status 2; it cannot be refunded",
-        );
-      if (module === "reforge") {
-        const n = await live(BigInt(r.tokenId), false);
-        must(
-          n.locked &&
-            !n.upgradeLocked && !n.externalLocked && Boolean(n.reforgeGenes) === Boolean(r.genesMode) &&
-            (!r.genesMode || BigInt(n.traits.genes) === BigInt(r.beforeGenes)) &&
-            same(n.lockKey, r.lockKey) &&
-            BigInt(n.revision) === BigInt(r.lockedRevision) &&
-            same(n.lockBeneficiary, r.buyer) &&
-            same(n.owner, r.buyer) &&
-            Number(n.protectionMask) === Number(r.mask),
-          "INVALID_LOCK",
-          "Request no longer matches the current NFT lock",
-        );
-      }
-      if (module === "upgrade") {
-        const tokens = await Promise.all(
-          r.tokenIds.map((tokenId) => live(BigInt(tokenId), false)),
-        );
-        must(
-          tokens.length === 3 &&
-            tokens.every(
-              (n, i) =>
-                n.locked &&
-                n.upgradeLocked &&
-                same(n.owner, r.buyer) &&
-                same(n.lockBeneficiary, r.buyer) &&
-                same(n.lockKey, r.lockKeys[i]) &&
-                BigInt(n.revision) === BigInt(r.lockedRevisions[i]) &&
-                Number(n.protectionMask) === 0 &&
-                Number(n.traits.quality) === Number(isTier ? r.quality : r.sourceQuality) &&
-                (isTier ? Number(n.traits.setTier)===Number(r.sourceTier) && (i!==0 || Number(n.traits.position)===Number(r.position)) : Number(n.traits.position)===Number(r.position)),
-            ),
-          "INVALID_LOCK",
-          "Upgrade request no longer matches every owned NFT lock",
-        );
-        details.tokens = tokens;
-        details.feeSource = 4;
-        if(isTier) {
-          must(same(tierMainHash(ctx,tokens[0],r.sourceTier),r.mainStateHash),"INVALID_LOCK","The main NFT no longer matches its preserved attributes");
-          if(!refund && !ctx.queuedRandomness) must(Boolean(r.succeeded)===tierRoll(r.seed,reqId,r.successBps),"REQUEST_STATE","Tier-upgrade result does not match its randomness");
-          details.tierUpgrade = {mainTokenId:r.tokenIds[0],burnsOnFinish:r.tokenIds.slice(1),succeeded:refund || ctx.queuedRandomness ? null : r.succeeded,
-            note:ctx.queuedRandomness ? "The queue settles the future-block result automatically; no refund." : "Success raises only the main T; failure keeps its T. Both settled outcomes burn two materials and the full fee. Only missing randomness can be refunded."};
-        }
-      }
-      if (module === "fusion") {
-        const tokens = await Promise.all(r.tokenIds.map((tokenId) => live(BigInt(tokenId), false)));
-        must(tokens.length === 8 && tokens.every((n, i) => n.locked && !n.upgradeLocked &&
-          same(n.owner, r.buyer) && same(n.lockBeneficiary, r.buyer) && same(n.lockKey, r.lockKeys[i]) &&
-          BigInt(n.revision) === BigInt(r.lockedRevisions[i])), "INVALID_LOCK", "Fusion request no longer matches all eight NFT locks");
-        details.tokens = tokens;
-      }
-      if (module === "wheel") {
-        // Same arithmetic as finishSpin at the current pool; the pool may move before execution, so payout is a preview.
-        if (refund) details.refund = money(ctx, "celery", r.stake);
-        else if (!ctx.queuedRandomness) {
-          const version = await ctx.read("wheel", "requestConfigVersion", [reqId]);
-          const [m100, terms, feeVersion] = await Promise.all([
-            ctx.read("wheel", "multiplierForAt", [version, r.seed]),
-            ctx.read("wheel", "wheelTermsAt", [version]),
-            ctx.read("wheel", "requestFeePolicyVersion", [reqId]),
-          ]);
-          const [burnBps, wheelBps] = await ctx.read("feeRouter", "feePolicyAt", [5, feeVersion]);
-          const reward = wheelRewardPreview(await ctx.read("wheel", "previewDrawRewardAt", [version, r.stake, m100]));
-          const payout = BigInt(reward.celeryPayout);
-          const stake = BigInt(r.stake), fee = (stake * BigInt(terms[3]) + 9999n) / 10000n;
-          const burned = fee * BigInt(burnBps) / 10000n, retained = fee * BigInt(wheelBps) / 10000n;
-          details.settlementPreview = {
-            multiplier: formatUnits(BigInt(m100), 2),
-            mult100: m100,
-            payout: money(ctx, "celery", payout),
-            grossPayout: money(ctx, "celery", reward.gross),
-            nominalDrawReward: money(ctx, "celery", reward.nominalCelery),
-            drawReferenceCelery: money(ctx, "celery", reward.celeryPerDraw),
-            drawRewardEligible: reward.eligible,
-            noteDrawReward: "The nominal part is exchanged for a random same-day extra draw; the draw itself still costs BNB.",
-            netOfStake: String(payout - stake),
-            fee: money(ctx, "celery", fee),
-            feePolicyVersion: feeVersion,
-            burn: money(ctx, "celery", burned),
-            wheelRetained: money(ctx, "celery", retained),
-            treasury: money(ctx, "celery", fee - burned - retained),
-            note: "payout goes to the original player (request.buyer) whoever sends finishSpin; the exact payout is fixed at execution from the live pool",
-          };
-        }
-      }
-      details.request = r;
-      details.beneficiary = r.buyer;
-      if (["reforge", "upgrade"].includes(module) && !refund) {
-        const [version, [burnBps, wheelBps]] = await Promise.all([
-          ctx.read(module, "requestFeePolicyVersion", [reqId]),
-          ctx.read(module, "requestFeeDistributionBps", [reqId]),
-        ]);
-        const burn = BigInt(r.fee) * BigInt(burnBps) / 10000n;
-        const wheel = BigInt(r.fee) * BigInt(wheelBps) / 10000n;
-        details.settlement = {
-          feePolicyVersion: version,
-          fee: money(ctx, "celery", r.fee),
-          burn: money(ctx, "celery", burn),
-          wheel: money(ctx, "celery", wheel),
-          protocol: money(ctx, "celery", BigInt(r.fee) - burn - wheel),
-        };
-      }
-      add(module, op, [reqId]);
+      ], "main", ctx.addresses.mint, value);
       break;
     }
     case "retryDrawReward": {
@@ -3891,11 +3294,8 @@ export async function prepare(ctx, input) {
           grossPayout: money(ctx, "celery", rewardPreviews[i].gross), payout: money(ctx, "celery", payouts[i]),
           drawRewardEligible: rewardPreviews[i].eligible, nominalDrawReward: money(ctx, "celery", rewardPreviews[i].nominalCelery),
           drawReferenceCelery: money(ctx, "celery", rewardPreviews[i].celeryPerDraw) })),
-        timeoutRefund: ctx.queuedRandomness ? null : money(ctx, "celery", totalStake),
         approvalTarget: "Celery Gateway",
-        note: ctx.queuedRandomness ? "Each spin settles in FIFO order using the pool at that settlement. Current-pool previews may change; no refund."
-          : ctx.instantRandomness ? "Negative expected value by design. The spin settles in this transaction using predictable block-based pseudorandomness."
-          : "Negative expected value by design. Next: wait for randomness, then prepare finishSpin; if it never arrives, prepare cancelSpin after the refund delay",
+        note: "Each spin settles in FIFO order using the pool at that settlement. Current-pool previews may change; no refund.",
       };
       await gatewayApproval(totalStake);
       add("wheel", op, op === "spinBatch" ? [stake, count] : [stake]);
@@ -3920,15 +3320,15 @@ export async function prepare(ctx, input) {
       add("treasury", "claimNative", [to]);
       break;
     }
-    case "claimRouterNative": {
+    case "claimGatewayNative": {
       const to = input.to === undefined ? ctx.from : address(input.to, "to");
-      must(!same(to, zeroAddress) && !same(to, ctx.addresses.feeRouter), "RECIPIENT", "to must be a real receiver other than Celery Gateway");
-      const claimable = BigInt(await ctx.read("feeRouter", "nativeClaimable", [ctx.from]));
+      must(!same(to, zeroAddress) && !same(to, ctx.addresses.gateway), "RECIPIENT", "to must be a real receiver other than Celery Gateway");
+      const claimable = BigInt(await ctx.read("gateway", "nativeClaimable", [ctx.from]));
       must(claimable > 0n, "NOTHING_TO_CLAIM", "Celery Gateway has no BNB allocated to this account");
       reprepareInput.to = to;
-      details.claim = { account: ctx.from, to, source: "feeRouter", ...(await claimInfo(ctx, ctx.from, to, claimable, "feeRouter")),
-        note: "The original recipient claims their entire Router balance; Treasury refunds and seller payouts are separate." };
-      add("feeRouter", "claimNative", [to]);
+      details.claim = { account: ctx.from, to, source: "gateway", ...(await claimInfo(ctx, ctx.from, to, claimable, "gateway")),
+        note: "The original recipient claims their entire Gateway balance; Treasury refunds and seller payouts are separate." };
+      add("gateway", "claimNative", [to]);
       break;
     }
     case "requestTierUpgrade": {
@@ -3950,11 +3350,9 @@ export async function prepare(ctx, input) {
       const maximum=capFee(BigInt(q.fee),"maxFeeUnits");
       const beforeBattle = tokenBattleStats(main);
       const growthRange = growthBounds.map(step => tierBattleStats(main.traits.genes, Number(q.targetTier), beforeBattle.multipliersBps.map(m => m + step), savedBattleOffsets(main)));
-      details.tierUpgrade={...q,tokens,mainTokenId:ids[0],burnsOnFinish:ids.slice(1),fee:money(ctx,"celery",q.fee),feeSource:4,
+      details.tierUpgrade={...q,tokens,mainTokenId:ids[0],burnsOnFinish:ids.slice(1),fee:money(ctx,"celery",q.fee),feeSource:3,
         battleBefore:beforeBattle,battleOnSuccess:{minimum:growthRange[0],maximum:growthRange[1],independentRolls:true,stepRangeBps:growthBounds},
-        note:ctx.queuedRandomness ? "Main survives both outcomes. The queue automatically settles the fixed future-block result; both materials and the fee are consumed. No refund."
-          : ctx.instantRandomness ? "Main survives both outcomes. Both outcomes consume the two materials and full fee in this transaction. Block-based pseudorandomness is predictable and can be influenced."
-          : "Main survives both outcomes. Success raises T by one and independently grows base ATK/DEF/SPD using the saved range; failure does not lower T. Both outcomes consume the two materials and full fee. No CELERY payout. Pending24h missing randomness refunds all; a ready failure cannot refund."};
+        note:"Main survives both outcomes. The queue automatically settles the fixed future-block result; both materials and the fee are consumed. No refund."};
       await gatewayApproval(BigInt(q.fee));
       add("upgrade","requestTierUpgrade",[ids,q.revisions.map(BigInt),maximum]);
       break;
@@ -3984,81 +3382,14 @@ export async function prepare(ctx, input) {
         qualityWeightsBps: ctx.upgradeOutcomes[Number(q.sourceQuality)],
         tokens,
         fee: money(ctx, "celery", q.fee),
-        feeSource: 4,
+        feeSource: 3,
         burnsOnFinish: ids,
-        locksUntilFinish: ctx.queuedRandomness,
-        locksUntilFinishOrRefund: !ctx.instantRandomness && !ctx.queuedRandomness,
+        locksUntilFinish: true,
         outputQuantity: 1,
-        note: ctx.queuedRandomness
-          ? "Three inputs and fee are locked; the queue settles the fixed future-block result automatically. No refund."
-          : ctx.instantRandomness
-          ? "All three NFTs burn and the output is minted in this transaction. The quote is the guaranteed minimum quality; the block-based pseudorandom result is predictable and can be influenced."
-          : "Same position; read qualityWeightsBps for the current odds. Quote targetQuality is the guaranteed minimum. Other traits reroll through VRF. Finish is permissionless for the original buyer; only pending requests may refund after24h",
+        note: "Three inputs and fee are locked; the queue settles the fixed future-block result automatically. No refund.",
       };
       await gatewayApproval(BigInt(q.fee));
       add("upgrade", "requestUpgrade", [ids, q.revisions.map(BigInt), maximum]);
-      break;
-    }
-    case "requestReforge":
-    case "requestReforgeMode": {
-      const n = await owned(id),
-        mask = Number(input.mask),
-        capacity = Number(n.traits.capacity),
-        keep = popcount(mask);
-      const maxReforges = Number(await ctx.read("rules", "maxReforges"));
-      must(
-        Number(n.rerollsUsed) < maxReforges &&
-          mask >> capacity === 0 &&
-          keep <= 2 &&
-          keep < capacity,
-        "PROTECTION",
-        `At most two existing affixes may be protected, at least one rerolled; maximum ${maxReforges} completed reforges`,
-      );
-      pin("expectedRevision", n.revision);
-      const charge = BigInt(
-          await ctx.read(
-            "reforge",
-            op === "requestReforgeMode" ? "quoteReforgeMode" : "quoteReforge",
-            [
-              id,
-              mask,
-              ...(op === "requestReforgeMode" ? [input.positiveOnly] : []),
-            ],
-          ),
-        ),
-        maximum = capFee(charge);
-      details.token = n;
-      const [[burnRate, wheelRate], free, growth] = await Promise.all([
-        ctx.read("reforge", "feeDistributionBps"),
-        ctx.read("reforge", "freeProtectionCount"),
-        ctx.read("reforge", "protectionGrowthBps"),
-      ]);
-      const burnBps = BigInt(burnRate), wheelBps = BigInt(wheelRate), protectedCount = keep + 4;
-      details.reforge = {
-        positiveOnly: input.positiveOnly ?? false,
-        mask,
-        protectedSlots: [0, 1, 2].filter((i) => mask & (1 << i)),
-        protectedCount, freeProtectionCount: Number(free), extraProtectionCount: Math.max(0, protectedCount - Number(free)), protectionGrowthBps: Number(growth),
-        fee: money(ctx, "celery", charge),
-        burnOnCompletion: money(ctx, "celery", (charge * burnBps) / 10000n),
-        wheelOnCompletion: money(ctx, "celery", (charge * wheelBps) / 10000n),
-        protocolOnCompletion: money(
-          ctx,
-          "celery",
-          charge - (charge * burnBps) / 10000n - (charge * wheelBps) / 10000n,
-        ),
-        lockKey:
-          "assigned by the accepted on-chain request; obtain the actual value from ReforgeRequested/getRequest",
-        timeoutRefundUnits: ctx.queuedRandomness ? null : String(charge),
-      };
-      await gatewayApproval(charge);
-      add("reforge", op, [
-        id,
-        mask,
-        BigInt(n.revision),
-        maximum,
-        ...(op === "requestReforgeMode" ? [input.positiveOnly] : []),
-      ]);
       break;
     }
     case "recycle": {
@@ -4075,11 +3406,7 @@ export async function prepare(ctx, input) {
       add("fusion", "recycle", [id, BigInt(revision), BigInt(input.minOutUnits)]);
       break;
     }
-    case "merge":
     case "requestMerge": {
-      must((op === "requestMerge") === ctx.fusionRandom, "MECHANICS", ctx.fusionRandom
-        ? "Use requestMerge for this random fusion deployment"
-        : "This deployment uses synchronous merge");
       const ids = input.tokenIds.map(BigInt),
         tokens = await Promise.all(ids.map((id) => owned(id)));
       must(
@@ -4091,39 +3418,34 @@ export async function prepare(ctx, input) {
         "POSITIONS",
         "Need one NFT in each of the eight positions",
       );
-      if (ctx.fusionSameQuality)
-        must(tokens.every((n) => Number(n.traits.quality) === Number(tokens[0].traits.quality)),
-          "QUALITY", "All eight NFTs must have the same quality");
+      must(tokens.every((n) => Number(n.traits.quality) === Number(tokens[0].traits.quality)),
+        "QUALITY", "All eight NFTs must have the same quality");
       const q = mergeDetails(
         await ctx.read("fusion", "previewMergeDetails", [ids]),
       );
       pin("expectedRevisions", q.revisions);
-      const range = ctx.fusionRandom ? await ctx.read("fusion", "previewMergeRange", [ids]) : null;
-      const [fusionPolicyVersion, fusionBurnBps, fusionWheelBps] = await ctx.read("feeRouter", "currentFeePolicy", [4]);
-      const fusionFee = BigInt(q.gross) - BigInt(q.referralAmount) - BigInt(q.userOutput);
-      enough(range ? range[1] : q.userOutput, input.minOutUnits, ctx.fusionRandom ? "Guaranteed minimum fusion output" : "Fusion user net output");
+      const range = await ctx.read("fusion", "previewMergeRange", [ids]);
+      const [fusionPolicyVersion, fusionBurnBps, fusionWheelBps] = await ctx.read("gateway", "currentFeePolicy", [4]);
+      const fusionFee = BigInt(q.base) - BigInt(q.userOutput);
+      enough(range[1], input.minOutUnits, "Guaranteed minimum fusion output");
       details.fusion = {
         tokens,
         ...q,
         total: q.userOutput,
-        burnsAllEightNFTs: !ctx.fusionRandom || ctx.instantRandomness,
-        ...(range ? {estimatedOutput: money(ctx, "celery", range[0]), minimumOutput: money(ctx, "celery", range[1]), maximumOutput: money(ctx, "celery", range[2])} : {}),
+        burnsAllEightNFTs: false,
+        estimatedOutput: money(ctx, "celery", range[0]), minimumOutput: money(ctx, "celery", range[1]), maximumOutput: money(ctx, "celery", range[2]),
         output: money(ctx, "celery", q.userOutput),
         baseOutput: money(ctx, "celery", q.base),
-        grossOutput: money(ctx, "celery", q.gross),
+        grossOutput: money(ctx, "celery", q.base),
         fusionFee: money(ctx, "celery", fusionFee),
         feePolicy: { version: fusionPolicyVersion, burnBps: fusionBurnBps, wheelBps: fusionWheelBps,
           note: "This preview uses the current policy; a random fusion saves the policy at request." },
-        inviterPaid: money(ctx, "celery", q.paid),
-        overflowBurned: money(ctx, "celery", q.burned),
         netSupplyIncrease: money(
           ctx,
           "celery",
-          BigInt(q.gross) - BigInt(q.referralAmount) + BigInt(q.paid) - fusionFee * BigInt(fusionBurnBps) / 10000n,
+          BigInt(q.base) - fusionFee * BigInt(fusionBurnBps) / 10000n,
         ),
-        note: ctx.instantRandomness && ctx.fusionRandom
-          ? "All eight NFTs burn in this transaction; the output uses predictable block-based pseudorandomness. The quote is an estimate and minOut cannot exceed the guaranteed minimum."
-          : ctx.fusionRandom ? "The quote is an estimate; the request locks inputs and minOut cannot exceed the guaranteed minimum. Random-ready requests are non-cancellable." : "minOut binds user net. Referral payment is capped by the inviter's own base output today; overflow burns immediately with no deferred claim",
+        note: "The quote is an estimate; the request locks inputs and minOut cannot exceed the guaranteed minimum. The queue settles the result; requests are non-cancellable.",
       };
       add("fusion", op, [
         ids,
@@ -4243,10 +3565,12 @@ export async function prepare(ctx, input) {
     }
     case "acceptOffer":
     case "cancelOffer": {
+      const target = op === "cancelOffer" ? marketTarget(ctx, input.marketAddress) : ctx.addresses.market;
+      const retired = !same(target, ctx.addresses.market);
       const oid = BigInt(input.offerId),
-        o = offer(await ctx.read("market", "offers", [oid]));
+        o = offer(await ctx.read("market", "offers", [oid], target));
       must(o.active, "INVALID_OFFER", "Offer is no longer active");
-      details.offer = o;
+      details.offer = { ...o, marketAddress: target, retired };
       if (op === "acceptOffer") {
         must(
           BigInt(o.expiry) > ctx.timestamp && !same(o.buyer, ctx.from),
@@ -4265,11 +3589,12 @@ export async function prepare(ctx, input) {
         details.authorization = "Accepting this offer authorizes only this sale; no separate NFT approval is required.";
       } else
         must(
-          same(o.buyer, ctx.from) || ctx.timestamp >= BigInt(o.expiry),
+          retired || same(o.buyer, ctx.from) || ctx.timestamp >= BigInt(o.expiry),
           "INVALID_OFFER",
-          "Only the buyer may cancel before expiry; expired funds return to that buyer",
+          "Only the buyer may cancel a current offer before expiry; refunds always return to that buyer",
         );
-      add("market", op, [oid]);
+      if (op === "cancelOffer") reprepareInput.marketAddress = target;
+      add("market", op, [oid], "main", target);
       break;
     }
     case "transfer": {
@@ -4283,153 +3608,6 @@ export async function prepare(ctx, input) {
         "NFT recipient must be a nonzero address",
       );
       add("nft", "safeTransferFrom", [ctx.from, to, id]);
-      break;
-    }
-    case "createPoolAndAdd": {
-      deadline();
-      must(
-        same(
-          await ctx.read("factory", "poolForFee", [Number(input.feeBps)]),
-          zeroAddress,
-        ),
-        "POOL_EXISTS",
-        "This fee already has a pool; inspect and explicitly choose addLiquidity rather than reusing initial-price terms",
-      );
-      // New factories may reserve an official fee for a designated first LP.
-      // Check before creating any approval steps; old ABIs have no reservation getter.
-      let reservedCreator = null;
-      if (ctx.abis.factory.some((item) => item.type === "function" && item.name === "initialPoolCreator")) {
-        try { reservedCreator = await ctx.read("factory", "initialPoolCreator", [Number(input.feeBps)]); }
-        catch { throw new AgentError("POOL_RESERVATION_UNAVAILABLE", "Unable to verify the initial pool reservation"); }
-        must(same(reservedCreator, zeroAddress) || same(reservedCreator, ctx.from), "POOL_RESERVED",
-          "This fee is reserved for another initial liquidity provider");
-      }
-      const cel = BigInt(input.celDesiredUnits),
-        usd = BigInt(input.usdtDesiredUnits),
-        shares = await ctx.read("factory", "quoteInitial", [cel, usd]);
-      enough(shares, input.minLPUnits, "Initial LP shares");
-      details.liquidity = {
-        feeBps: Number(input.feeBps),
-        protocolFeeBps: 1,
-        celery: money(ctx, "celery", cel),
-        usdt: money(ctx, "usdt", usd),
-        shares,
-        initialPriceChosenByProvider: true,
-        initialPoolCreator: reservedCreator,
-      };
-      await payApproval("celery", ctx.addresses.factory, cel);
-      await payApproval("usdt", ctx.addresses.factory, usd);
-      add("factory", "createPoolAndAdd", [
-        Number(input.feeBps),
-        cel,
-        usd,
-        BigInt(input.minLPUnits),
-        BigInt(input.deadline),
-      ]);
-      break;
-    }
-    case "addLiquidity":
-    case "removeLiquidity":
-    case "swapExactIn": {
-      deadline();
-      const p = await loadPool(ctx, input.pool);
-      reprepareInput.pool = p.address;
-      details.pool = {
-        address: p.address,
-        feeBps: p.feeBps,
-        protocolFeeBps: 1,
-      };
-      if (op === "addLiquidity") {
-        const q = struct(
-          await p.read("quoteAdd", [
-            BigInt(input.celDesiredUnits),
-            BigInt(input.usdtDesiredUnits),
-          ]),
-          ["celUsed", "usdUsed", "shares"],
-        );
-        enough(q.celUsed, input.minCELUnits, "CELERY used");
-        enough(q.usdUsed, input.minUSDTUnits, "USDT used");
-        enough(q.shares, input.minLPUnits, "LP shares");
-        const [supply, existing] = await Promise.all([p.read("totalSupply"), p.read("balanceOf", [ctx.from])]);
-        const totalShares = BigInt(supply), existingShares = BigInt(existing), newShares = BigInt(q.shares), after = totalShares + newShares;
-        details.liquidity = { ...q, currentPoolShares: totalShares, existingShares,
-          estimatedNewShareBps: after === 0n ? 0n : newShares * 10000n / after,
-          estimatedTotalShareBps: after === 0n ? 0n : (existingShares + newShares) * 10000n / after,
-          note: "A spot quote, not an LP yield forecast; reserves and share may change before inclusion." };
-        await payApproval("celery", p.address, BigInt(q.celUsed));
-        await payApproval("usdt", p.address, BigInt(q.usdUsed));
-        add(
-          "pool",
-          op,
-          [
-            BigInt(input.celDesiredUnits),
-            BigInt(input.usdtDesiredUnits),
-            BigInt(input.minCELUnits),
-            BigInt(input.minUSDTUnits),
-            BigInt(input.minLPUnits),
-            BigInt(input.deadline),
-          ],
-          "main",
-          p.address,
-        );
-      } else if (op === "removeLiquidity") {
-        const shares = BigInt(input.sharesUnits);
-        must(
-          BigInt(await p.read("balanceOf", [ctx.from])) >= shares,
-          "INSUFFICIENT_BALANCE",
-          "Insufficient LP shares",
-        );
-        const q = struct(await p.read("quoteRemove", [shares]), ["cel", "usd"]);
-        enough(q.cel, input.minCELUnits, "CELERY output");
-        enough(q.usd, input.minUSDTUnits, "USDT output");
-        details.liquidity = {
-          ...q,
-          shares,
-          burnsOwnSharesWithoutApproval: true,
-        };
-        add(
-          "pool",
-          op,
-          [
-            shares,
-            BigInt(input.minCELUnits),
-            BigInt(input.minUSDTUnits),
-            BigInt(input.deadline),
-          ],
-          "main",
-          p.address,
-        );
-      } else {
-        const gross = BigInt(input.amountInUnits),
-          q = struct(
-            await p.read("quoteSwap", [ctx.addresses[input.tokenIn], gross]),
-            ["out", "protocolFee", "lpFee"],
-          );
-        enough(q.out, input.minOutUnits, "Swap output");
-        capFee(BigInt(q.protocolFee) + BigInt(q.lpFee));
-        details.swap = {
-          input: money(ctx, input.tokenIn, gross),
-          output: money(
-            ctx,
-            input.tokenIn === "celery" ? "usdt" : "celery",
-            q.out,
-          ),
-          ...q,
-        };
-        await payApproval(input.tokenIn, p.address, gross);
-        add(
-          "pool",
-          op,
-          [
-            ctx.addresses[input.tokenIn],
-            gross,
-            BigInt(input.minOutUnits),
-            BigInt(input.deadline),
-          ],
-          "main",
-          p.address,
-        );
-      }
       break;
     }
     case "createRound":
@@ -4456,7 +3634,6 @@ export async function prepare(ctx, input) {
           input.weights.map(Number),
         ];
         if (op === "updateRound") {
-          if (ctx.storedPacks) must(await ctx.read("random", "allowedConsumers", [ctx.addresses.packs]), "PACK_RESERVATIONS_DISABLED", "New pack purchases are disabled; existing packs remain recordable and openable");
           const r = await ctx.read("mint", "getRound", [Number(input.roundId)]);
           must(
             ctx.timestamp < BigInt(r.start) && BigInt(r.reserved) === 0n,
@@ -4465,33 +3642,35 @@ export async function prepare(ctx, input) {
           );
           args.unshift(Number(input.roundId));
         }
-        if (op === "createRound" && input.packTier !== undefined) add("mint", "createPackRound", [...args, Number(input.packTier)]);
+        if (op === "createRound") add("mint", "createRound", [...args, Number(input.packTier ?? 0)]);
         else add("mint", op, args);
       }
       break;
     }
     case "withdraw": {
+      must(ctx.addresses.vault, "DEPLOYMENT", "Protocol vault is not configured");
+      must(input.asset === "bnb" || ctx.addresses[input.asset], "ASSET", `${input.asset} is not configured in this deployment`);
       must(
-        same(await ctx.read("treasury", "owner"), ctx.from),
+        same(await ctx.read("vault", "owner"), ctx.from),
         "NOT_ADMIN",
-        "Only Treasury owner may withdraw protocol income",
+        "Only the protocol vault owner may withdraw protocol assets",
       );
       const to = address(input.to, "to"),
         amount = BigInt(input.amountUnits);
       must(
-        !same(to, zeroAddress) &&
+        !same(to, zeroAddress) && !same(to, ctx.addresses.vault) &&
           amount > 0n &&
           amount <=
             BigInt(
-              await ctx.read("treasury", "protocolBalance", [
-                ctx.addresses[input.asset],
+              await ctx.read("vault", "balance", [
+                marketAsset(ctx, input.asset),
               ]),
             ),
         "WITHDRAWAL",
-        "Withdrawal must be positive and within this asset's protocolBalance; pending escrow is excluded",
+        "Withdrawal must be positive and within the vault's asset balance; user escrow is held separately",
       );
       details.withdrawal = money(ctx, input.asset, amount);
-      add("treasury", "withdraw", [ctx.addresses[input.asset], to, amount]);
+      add("vault", "withdraw", [marketAsset(ctx, input.asset), to, amount]);
       break;
     }
     case "acceptOwnership": {
@@ -4538,7 +3717,7 @@ export async function prepare(ctx, input) {
         must(
           !(
             s.method === "approve" &&
-            ["usdt", "celery"].includes(s.contract) &&
+            ["celery"].includes(s.contract) &&
             response.result === false
           ),
           "APPROVAL_FAILED",
@@ -4604,8 +3783,8 @@ async function arenaReceipt(ctx, { key, fn, a, tx, r, block, events, has, find, 
       const e = find("arena", create ? "ChallengeCreated" : "MatchRequested", (e) => eq(e[create ? "challenger" : "acceptor"], tx.from) && (create || eq(e.id, a[0])));
       if (!e || !arrays(e.tokenIds, ids) || Number(e.tier) !== tier) return false;
       const m = await read("arena", "getMatch", [e.id]), fee = BigInt(await read("arena", "feeOfTier", [tier]));
-      // The arena still uses immediate gen() when its coordinator is the
-      // local block source, even while the other games use queued draws.
+      // The experimental arena may use its separate local immediate source,
+      // while the other games use queued future-block draws.
       // Its accept transaction then includes the ready event and status 3.
       const immediate = !create && await read("arena", "instantRandomness");
       if (Number(m.status) !== (create ? 1 : immediate ? 3 : 2) || Number(m.matchTier) !== tier || !arrays(m.tokenIds.slice(create ? 0 : 3, create ? 3 : 6), ids) ||
@@ -4720,52 +3899,38 @@ async function arenaReceipt(ctx, { key, fn, a, tx, r, block, events, has, find, 
 /** Verify that a paid draw registered the expected immutable request and queue target. */
 export function queuedDrawRegistrationMatches({ request, job, consumer, target, requestId, buyer, mint, quantity, receiptBlock }) {
   const offset = BigInt(target) - BigInt(receiptBlock);
-  return same(consumer, mint) && (offset === 1n || offset === 2n) &&
+  return same(consumer, mint) && offset === 1n &&
     same(job.consumer, mint) && BigInt(job.targetBlock) === BigInt(target) &&
     same(job.selector, toFunctionSelector("finishMint(uint256)")) && same(job.requestId, requestId) &&
     same(request.buyer, buyer) && same(request.quantity, quantity) && Number(request.status) === 1;
 }
 
-export function packRecordResult(requestIds, seeds) {
-  if (requestIds.length !== seeds.length) throw Error("pack record result length mismatch");
-  const recordedRequestIds = requestIds.filter((_, i) => BigInt(seeds[i]) > 0n);
-  const unrecordedRequestIds = requestIds.filter((_, i) => BigInt(seeds[i]) === 0n);
-  const effects = requestIds.length > 0 && unrecordedRequestIds.length === 0;
-  return {
-    effects,
-    settlement: {
-      operation: "record", requestIds, recordedRequestIds, unrecordedRequestIds,
-      note: effects ? "Results persisted; no cards opened" : "Some requests remain unrecorded; inspect their pack status for expiry or retry",
-    },
-  };
-}
-
 // Celery Gateway and Treasury intentionally have different source enumerations.
 const ROUTED_FEES = {
-  tasks: { routerSource: 0, treasurySource: 7 },
-  reforge: { routerSource: 1, treasurySource: 1, escrowed: true },
-  upgrade: { routerSource: 2, treasurySource: 4, escrowed: true },
-  market: { routerSource: 3, treasurySource: 2 },
-  fusion: { routerSource: 4, treasurySource: 6 },
-  wheel: { routerSource: 5, treasurySource: 5, retainedInPool: true },
+  tasks: { gatewaySource: 0, treasurySource: 6 },
+  reforge: { gatewaySource: 1, treasurySource: 1, escrowed: true },
+  upgrade: { gatewaySource: 2, treasurySource: 3, escrowed: true },
+  market: { gatewaySource: 3, treasurySource: 2 },
+  fusion: { gatewaySource: 4, treasurySource: 5 },
+  wheel: { gatewaySource: 5, treasurySource: 4, retainedInPool: true },
 };
-const NATIVE_ROUTED_FEES = { mint: { routerSource: 0, treasurySource: 0 }, market: { routerSource: 1, treasurySource: 2 } };
+const NATIVE_ROUTED_FEES = { mint: { gatewaySource: 0, treasurySource: 0 }, market: { gatewaySource: 1, treasurySource: 2 } };
 
-// Native value has no Transfer event. The bound Treasury and Router perform
+// Native value has no Transfer event. The bound Treasury and Gateway perform
 // balance checks atomically; require their matching records and saved terms.
 export async function verifyNativeRoutedFee(ctx, events, { module, id, amount, version, recipient, recipientBps }, blockNumber) {
   const spec = NATIVE_ROUTED_FEES[module], collector = ctx.addresses[module];
   if (!spec || !collector || BigInt(amount) <= 0n || BigInt(version) <= 0n) return { verified: false };
-  const matches = events.filter((e) => e.contract === "feeRouter" && e.eventName === "NativeFeeDistributed" &&
-    same(e.args.source, spec.routerSource) && same(e.args.collector, collector) && same(e.args.id, id));
+  const matches = events.filter((e) => e.contract === "gateway" && e.eventName === "NativeFeeDistributed" &&
+    same(e.args.source, spec.gatewaySource) && same(e.args.collector, collector) && same(e.args.id, id));
   if (matches.length !== 1) return { verified: false };
   const entry = matches[0], d = entry.args, index = events.indexOf(entry);
-  const next = events.findIndex((e, i) => i > index && e.contract === "feeRouter" && e.eventName === "NativeFeeDistributed");
+  const next = events.findIndex((e, i) => i > index && e.contract === "gateway" && e.eventName === "NativeFeeDistributed");
   const following = events.slice(index + 1, next < 0 ? events.length : next);
   let policy, totals;
   try {
     [policy, totals] = await Promise.all([
-      ctx.read("feeRouter", "nativeFeePolicyAt", [spec.routerSource, version], ctx.addresses.feeRouter, blockNumber),
+      ctx.read("gateway", "nativeFeePolicyAt", [spec.gatewaySource, version], ctx.addresses.gateway, blockNumber),
       Promise.all([ctx.read("treasury", "routedNative", [spec.treasurySource], ctx.addresses.treasury, blockNumber),
         ctx.read("treasury", "settledFee", [zeroAddress, spec.treasurySource], ctx.addresses.treasury, blockNumber)]),
     ]);
@@ -4776,46 +3941,53 @@ export async function verifyNativeRoutedFee(ctx, events, { module, id, amount, v
     ? e.eventName === "FeeSettled" && same(e.args.collector, collector) && same(e.args.id, id) &&
       same(e.args.asset, zeroAddress) && same(e.args.amount, total) && same(e.args.burned, 0) && same(e.args.protocol, protocolAmount)
     : e.eventName === "FeeCollected" && same(e.args.collector, collector) && same(e.args.asset, zeroAddress) &&
-      same(e.args.source, spec.treasurySource) && same(e.args.protocol, protocolAmount) && same(e.args.lp, 0)));
+      same(e.args.source, spec.treasurySource) && same(e.args.protocol, protocolAmount)));
+  const forwarded = following.filter((e) => e.contract === "treasury" && e.eventName === "ProtocolIncomeForwarded" &&
+    same(e.args.asset, zeroAddress) && same(e.args.amount, protocolAmount));
   const verified = bps <= 10000n && same(version, d.version) && same(recipient, policyRecipient) && same(recipientBps, policyBps) &&
     same(d.amount, total) && same(d.recipient, recipient) && same(d.recipientAmount, recipientAmount) &&
     same(d.protocolAmount, protocolAmount) && treasuryRecords.length === 1 &&
+    (!ctx.addresses.vault || forwarded.length === (protocolAmount > 0n ? 1 : 0)) &&
     BigInt(totals[0]) >= recipientAmount && BigInt(totals[1]) >= total;
-  return { verified, source: spec.routerSource, treasurySource: spec.treasurySource, collector, id, version,
+  return { verified, source: spec.gatewaySource, treasurySource: spec.treasurySource, collector, id, version,
     amount: total, recipient, recipientBps: bps, recipientAmount, protocolAmount,
-    note: "Native transfers are verified by the bound contracts' balance checks and matching Router/Treasury events." };
+    note: "Native transfers are verified by the bound contracts' balance checks and matching Gateway/Treasury events." };
 }
 
 // Separate a distribution from earlier Gateway collections and wheel sweeps as
-// well as other distributions; their router transfers are unrelated to this fee.
+// well as other distributions; their feeGateway transfers are unrelated to this fee.
 export async function verifyRoutedFee(ctx, events, { module, id, amount, expectedVersion }, blockNumber) {
-  const spec = ROUTED_FEES[module], collector = ctx.addresses[module], router = ctx.addresses.feeRouter;
-  if (!spec || !collector || !router || BigInt(amount) <= 0n) return { verified: false };
-  const matching = events.filter((e) => e.contract === "feeRouter" && e.eventName === "FeeDistributed" &&
-    same(e.args.source, spec.routerSource) && same(e.args.collector, collector) && same(e.args.id, id));
+  const spec = ROUTED_FEES[module], collector = ctx.addresses[module], feeGateway = ctx.addresses.gateway;
+  if (!spec || !collector || !feeGateway || BigInt(amount) <= 0n) return { verified: false };
+  const matching = events.filter((e) => e.contract === "gateway" && e.eventName === "FeeDistributed" &&
+    same(e.args.source, spec.gatewaySource) && same(e.args.collector, collector) && same(e.args.id, id));
   if (matching.length !== 1) return { verified: false };
   const event = matching[0], d = event.args, index = events.indexOf(event);
   let previous = index - 1;
-  while (previous >= 0 && !(events[previous].contract === "feeRouter" &&
+  while (previous >= 0 && !(events[previous].contract === "gateway" &&
     ["FeeDistributed", "CeleryPaymentRouted", "WheelSweepRouted"].includes(events[previous].eventName))) previous--;
   const section = events.slice(previous + 1, index + 1);
-  const next = events.findIndex((e, i) => i > index && e.contract === "feeRouter" && e.eventName === "FeeDistributed");
+  const next = events.findIndex((e, i) => i > index && e.contract === "gateway" && e.eventName === "FeeDistributed");
   const after = events.slice(index + 1, next < 0 ? events.length : next);
   const count = (items, contract, name, predicate) => items.filter((e) => e.contract === contract && e.eventName === name && predicate(e.args)).length;
   const tokenFlow = (from, to) => section.filter((e) => e.contract === "celery" && e.eventName === "Transfer" &&
     same(e.args.from, from) && same(e.args.to, to)).reduce((sum, e) => sum + BigInt(e.args.value), 0n);
   let rates;
-  try { rates = await ctx.read("feeRouter", "feePolicyAt", [spec.routerSource, d.version], router, blockNumber); }
+  try { rates = await ctx.read("gateway", "feePolicyAt", [spec.gatewaySource, d.version], feeGateway, blockNumber); }
   catch (e) { if (historicalStateUnavailable(e)) throw e; return { verified: false }; }
   const burnBps = BigInt(rates[0]), wheelBps = BigInt(rates[1]), total = BigInt(amount);
   const burned = total * burnBps / 10000n, wheel = total * wheelBps / 10000n, protocol = total - burned - wheel;
   const expected = (e) => same(e.collector, collector) && same(e.id, id) && same(e.asset, ctx.addresses.celery);
   const treasuryMatch = (e) => expected(e) && same(e.source, spec.treasurySource) && same(e.protocol, protocol) &&
     same(e.burned, burned) && same(e.wheelAmount, wheel);
-  const reserved = section.filter((e) => e.contract === "feeRouter" && e.eventName === "WheelFeeReserved" && same(e.args.source, spec.routerSource) && same(e.args.id, id));
+  const forwards = section.filter((e) => e.contract === "treasury" && e.eventName === "ProtocolIncomeForwarded" &&
+    same(e.args.asset, ctx.addresses.celery) && same(e.args.amount, protocol));
+  const vaultFlowValid = !ctx.addresses.vault || (protocol === 0n ? forwards.length === 0 :
+    forwards.length === 1 && tokenFlow(ctx.addresses.treasury, forwards[0].args.vault) === protocol);
+  const reserved = section.filter((e) => e.contract === "gateway" && e.eventName === "WheelFeeReserved" && same(e.args.source, spec.gatewaySource) && same(e.args.id, id));
   const reserveValid = spec.retainedInPool ? reserved.length === 0
     : wheel === 0n ? reserved.length === 0 : reserved.length === 1 && same(reserved[0].args.amount, wheel);
-  const fundingEvents = after.filter((e) => e.contract === "feeRouter" && ["WheelFeeFunded", "WheelFeeFundingDeferred"].includes(e.eventName) && same(e.args.source, spec.routerSource));
+  const fundingEvents = after.filter((e) => e.contract === "gateway" && ["WheelFeeFunded", "WheelFeeFundingDeferred"].includes(e.eventName) && same(e.args.source, spec.gatewaySource));
   let fundingValid = spec.retainedInPool ? fundingEvents.length === 0 : fundingEvents.length <= 1;
   let wheelFunding = spec.retainedInPool ? "retained-in-pool" : "reserved-or-already-deferred";
   if (!spec.retainedInPool && fundingEvents.length === 1) {
@@ -4824,8 +3996,8 @@ export async function verifyRoutedFee(ctx, events, { module, id, amount, expecte
     if (funding.eventName === "WheelFeeFunded") {
       wheelFunding = "funded";
       fundingValid = fundingValid && !!ctx.addresses.wheel && same(f.wheel, ctx.addresses.wheel) &&
-        count(after, "celery", "Transfer", (e) => same(e.from, router) && same(e.to, f.wheel) && same(e.value, f.amount)) === 1 &&
-        count(after, "wheel", "Seeded", (e) => same(e.from, router) && same(e.amount, f.amount)) === 1;
+        count(after, "celery", "Transfer", (e) => same(e.from, feeGateway) && same(e.to, f.wheel) && same(e.value, f.amount)) === 1 &&
+        count(after, "wheel", "Seeded", (e) => same(e.from, feeGateway) && same(e.amount, f.amount)) === 1;
     } else {
       wheelFunding = "deferred";
       fundingValid = fundingValid && same(f.wheel, ctx.addresses.wheel ?? zeroAddress);
@@ -4836,16 +4008,16 @@ export async function verifyRoutedFee(ctx, events, { module, id, amount, expecte
       tokenFlow(ctx.addresses.treasury, collector) === total &&
       count(section, "treasury", "FeeSettled", (e) => expected(e) && same(e.amount, total) && same(e.burned, burned) && same(e.protocol, protocol)) === 1
     : count(section, "treasury", "FeeCollected", (e) => same(e.collector, collector) && same(e.asset, ctx.addresses.celery) &&
-      same(e.source, spec.treasurySource) && same(e.protocol, protocol) && same(e.lp, 0)) === 1;
+      same(e.source, spec.treasurySource) && same(e.protocol, protocol)) === 1;
   const verified = burnBps + wheelBps <= 10000n && BigInt(d.version) > 0n &&
     (expectedVersion === undefined || same(d.version, expectedVersion)) && same(d.amount, total) &&
     same(d.burned, burned) && same(d.wheelAmount, wheel) && same(d.protocolAmount, protocol) &&
-    (module === "tasks" ? tokenFlow(collector, router) === 0n : tokenFlow(collector, router) === total - (spec.retainedInPool ? wheel : 0n)) &&
-    tokenFlow(router, zeroAddress) === burned &&
-    tokenFlow(router, ctx.addresses.treasury) === protocol &&
-    reserveValid &&
+    (module === "tasks" ? tokenFlow(collector, feeGateway) === 0n : tokenFlow(collector, feeGateway) === total - (spec.retainedInPool ? wheel : 0n)) &&
+    tokenFlow(feeGateway, zeroAddress) === burned &&
+    tokenFlow(feeGateway, ctx.addresses.treasury) === protocol &&
+    reserveValid && vaultFlowValid &&
     count(section, "treasury", "DirectGameFeeRecorded", treasuryMatch) === 1 && escrowValid && fundingValid;
-  return { verified, source: spec.routerSource, collector, id, version: d.version, amount: total,
+  return { verified, source: spec.gatewaySource, collector, id, version: d.version, amount: total,
     burnBps, wheelBps, burned, wheelAmount: wheel, protocolAmount: protocol, wheelFunding };
 }
 
@@ -4901,9 +4073,35 @@ export async function receipt(ctx, input) {
       checks: [{ name: "receipt-success", passed: r.status === "success" }, { name: "canonical-block", passed: false }],
       historicalStateProblem: problem, next: problem.next };
   }
+  // Verification below binds request reads and accounting checks to the *current*
+  // module addresses. Never silently substitute those for an earlier controller,
+  // including a historical job in a settlement-queue batch.
+  const old = (ctx.historicalGameplay ?? []).find((item) =>
+    (tx.to && same(tx.to, item.address)) || r.logs.some((log) => same(log.address, item.address)));
+  if (old) {
+    const problem = { code: "HISTORICAL_GAMEPLAY_UNSUPPORTED", role: old.role, address: old.address,
+      message: "This receipt involves a previous contract version. Current-address verification is not applicable.",
+      next: "Inspect the original transaction and contract on an archival RPC or block explorer; do not resubmit it." };
+    return { ...env(ctx), hash: input.hash, status: r.status === "reverted" ? "reverted" : "unverified", verified: false,
+      confirmations, receiptBlock: r.blockNumber, blockHash: r.blockHash, gasUsed: r.gasUsed,
+      transaction: { from: tx.from, to: tx.to, data: tx.input, value: tx.value },
+      checks: [{ name: "receipt-success", passed: r.status === "success" },
+        { name: "canonical-block", passed: same(block.hash, r.blockHash) },
+        { name: "historical-source-verification", passed: false }], historicalSourceProblem: problem, next: problem.next };
+  }
+  let receiptRandom = ctx.addresses.random, receiptQueue = ctx.addresses.settlementQueue;
+  if (ctx.randomHistory?.length) {
+    receiptRandom = await ctx.read("coreUpgradeManager", "activeRandom", [], ctx.addresses.coreUpgradeManager, r.blockNumber);
+    receiptQueue = await ctx.read("coreUpgradeManager", "settlementQueue", [], ctx.addresses.coreUpgradeManager, r.blockNumber);
+    must([ctx.addresses.random, ...ctx.randomHistory].some((value) => same(value, receiptRandom)),
+      "DEPLOYMENT", "Historical random source is missing from the manifest");
+  }
   const recognized = new Map(
     Object.entries(ctx.addresses).map(([k, a]) => [a.toLowerCase(), k]),
   );
+  for (const oldMarket of ctx.marketHistory ?? []) recognized.set(oldMarket.toLowerCase(), "market");
+  recognized.set(receiptRandom.toLowerCase(), "random");
+  recognized.set(receiptQueue.toLowerCase(), "settlementQueue");
   const decode = (log) => {
     const contract = recognized.get(log.address.toLowerCase());
     if (!contract) return null;
@@ -4923,27 +4121,6 @@ export async function receipt(ctx, input) {
       return null;
     }
   };
-  for (const log of r.logs) {
-    const e = decode(log);
-    if (e?.contract === "factory" && e.eventName === "PoolCreated") {
-      await loadPool(ctx, e.args.pool, r.blockNumber);
-      recognized.set(e.args.pool.toLowerCase(), "pool");
-    }
-  }
-  if (
-    tx.to &&
-    !recognized.has(tx.to.toLowerCase()) &&
-    (await ctx.read(
-      "factory",
-      "isPool",
-      [tx.to],
-      ctx.addresses.factory,
-      r.blockNumber,
-    ))
-  ) {
-    await loadPool(ctx, tx.to, r.blockNumber);
-    recognized.set(tx.to.toLowerCase(), "pool");
-  }
   const key = tx.to && recognized.get(tx.to.toLowerCase());
   // Keep the original log for each decoded event. Queue verification can then
   // reuse the direct finish verifier on this job's exact receipt segment.
@@ -4955,6 +4132,19 @@ export async function receipt(ctx, input) {
     try {
       call = decodeFunctionData({ abi: ctx.abis[key], data: tx.input });
     } catch {}
+  const historicalMarket = key === "market" && !same(tx.to, ctx.addresses.market);
+  // Only a refund is currently verifiable against the old same-ABI market.
+  if (historicalMarket && call?.functionName !== "cancelOffer") {
+    const problem = { code: "HISTORICAL_MARKET_UNSUPPORTED", role: "market", address: tx.to,
+      message: "Only a historical market offer refund can be verified here.",
+      next: "Inspect the original transaction on an archival RPC or block explorer; do not resubmit it." };
+    return { ...env(ctx), hash: input.hash, status: r.status === "reverted" ? "reverted" : "unverified", verified: false,
+      confirmations, receiptBlock: r.blockNumber, blockHash: r.blockHash, gasUsed: r.gasUsed,
+      transaction: { from: tx.from, to: tx.to, data: tx.input, value: tx.value },
+      checks: [{ name: "receipt-success", passed: r.status === "success" },
+        { name: "canonical-block", passed: same(block.hash, r.blockHash) },
+        { name: "historical-source-verification", passed: false }], historicalSourceProblem: problem, next: problem.next };
+  }
   const checks = [],
     check = (name, passed) => checks.push({ name, passed: Boolean(passed) });
   check("receipt-success", r.status === "success");
@@ -4964,9 +4154,7 @@ export async function receipt(ctx, input) {
   // Draws and native-market entry points may carry BNB; their exact amounts are checked with the operation effects below.
   check(
     "zero-native-value",
-    ((key === "mint" && (call?.functionName === "requestMint" ||
-      (call?.functionName === "requestMintPayment" && Number(call.args[2]) === 0))) ||
-      (key === "invites" && call?.functionName === "requestMintPaymentWithInvite" && Number(call.args[2]) === 0))
+    (key === "mint" && call?.functionName === "requestMint")
       || (key === "market" && ["buy", "makeOffer", "makeOfferWithMaxFee"].includes(call?.functionName) && same(call.args[1], zeroAddress))
       || (key === "market" && call?.functionName === "buyBatch" && same(call.args[0], zeroAddress))
       ? true
@@ -5004,20 +4192,20 @@ export async function receipt(ctx, input) {
   const gatewayCeleryPayment = (collector, payer, amount, section = events, directDistribution = false) => {
     const value = BigInt(amount);
     if (value === 0n) return true;
-    const routed = section.filter((e) => e.contract === "feeRouter" && e.eventName === "CeleryPaymentRouted" &&
+    const routed = section.filter((e) => e.contract === "gateway" && e.eventName === "CeleryPaymentRouted" &&
       eq(e.args.collector, collector) && eq(e.args.payer, payer) && eq(e.args.amount, value));
     if (routed.length !== 1) return false;
     const end = section.indexOf(routed[0]);
     const incoming = section.slice(0, end).filter((e) => e.contract === "celery" && e.eventName === "Transfer" &&
-      eq(e.args.from, payer) && eq(e.args.to, ctx.addresses.feeRouter) && eq(e.args.value, value));
+      eq(e.args.from, payer) && eq(e.args.to, ctx.addresses.gateway) && eq(e.args.value, value));
     const outgoing = section.slice(0, end).filter((e) => e.contract === "celery" && e.eventName === "Transfer" &&
-      eq(e.args.from, ctx.addresses.feeRouter) && eq(e.args.to, collector) && eq(e.args.value, value));
+      eq(e.args.from, ctx.addresses.gateway) && eq(e.args.to, collector) && eq(e.args.value, value));
     return directDistribution ? incoming.length === 1 && outgoing.length === 0
       : incoming.length === 1 && outgoing.length === 1 && section.indexOf(incoming[0]) < section.indexOf(outgoing[0]);
   };
   const gatewayNativePayment = (source, payer, id, amount, section = events) => {
     if (BigInt(amount) === 0n) return true;
-    return section.filter((e) => e.contract === "feeRouter" && e.eventName === "NativePaymentRouted" &&
+    return section.filter((e) => e.contract === "gateway" && e.eventName === "NativePaymentRouted" &&
       eq(e.args.source, source) && eq(e.args.payer, payer) && eq(e.args.id, id) && eq(e.args.amount, amount)).length === 1;
   };
   const nftTransfer = (id, from, to) =>
@@ -5047,7 +4235,7 @@ export async function receipt(ctx, input) {
   const nativeFeeDistributions = [];
   const policyReads = new Map();
   const feeContext = { ...ctx, read: (key, name, args, at, blockNumber) => {
-    if (key !== "feeRouter" || name !== "feePolicyAt") return ctx.read(key, name, args, at, blockNumber);
+    if (key !== "gateway" || name !== "feePolicyAt") return ctx.read(key, name, args, at, blockNumber);
     const cacheKey = `${args[0]}:${args[1]}:${blockNumber}`;
     if (!policyReads.has(cacheKey)) policyReads.set(cacheKey, ctx.read(key, name, args, at, blockNumber));
     return policyReads.get(cacheKey);
@@ -5073,24 +4261,14 @@ export async function receipt(ctx, input) {
   };
   const feeBurn = async (module, id, amount) => {
     const version = await ctx.read(module, "requestFeePolicyVersion", [id], ctx.addresses[module], r.blockNumber);
-    const [burnBps] = await ctx.read("feeRouter", "feePolicyAt", [ROUTED_FEES[module].routerSource, version], ctx.addresses.feeRouter, r.blockNumber);
+    const [burnBps] = await ctx.read("gateway", "feePolicyAt", [ROUTED_FEES[module].gatewaySource, version], ctx.addresses.gateway, r.blockNumber);
     return BigInt(amount) * BigInt(burnBps) / 10000n;
   };
-  const refunded = (module, id, buyer, asset, amount) =>
-    has(
-      "treasury",
-      "FeeRefunded",
-      (e) =>
-        eq(e.collector, ctx.addresses[module]) &&
-        eq(e.id, id) &&
-        eq(e.payer, buyer) &&
-        eq(e.asset, assetAddress(asset)) &&
-        eq(e.amount, amount),
-    ) && (asset === "native" || transfer(asset, ctx.addresses.treasury, buyer, amount));
   // Native transfers do not emit ERC20 events. The market emits Sale/OfferCancelled only after
   // successful payment or recording a Treasury claim; verify the latter whenever it is deferred.
-  const nativeDelivered = (recipient, amount, segment = events) => {
+  const nativeDelivered = (recipient, amount, segment = events, marketAt = ctx.addresses.market) => {
     const matching = (contract, name) => segment.filter((entry) => entry.contract === contract && entry.eventName === name &&
+      (contract !== "market" || same(entry.address, marketAt)) &&
       eq(entry.args.recipient, recipient) && eq(entry.args.amount, amount)).length;
     // Treasury logs its credit before Market reports a deferred payout. A
     // direct BNB transfer emits neither event; either both records exist or none do.
@@ -5123,7 +4301,7 @@ export async function receipt(ctx, input) {
     while (previousSale >= 0 && !(events[previousSale].contract === "market" && events[previousSale].eventName === "Sale")) previousSale--;
     const segment = events.slice(previousSale + 1, saleIndex);
     const principalValid = fromEscrow
-      ? !segment.some((record) => record.contract === "feeRouter" &&
+      ? !segment.some((record) => record.contract === "gateway" &&
           ((record.eventName === "CeleryPaymentRouted" && eq(record.args.collector, ctx.addresses.market) && eq(record.args.payer, buyer)) ||
            (record.eventName === "NativePaymentRouted" && eq(record.args.source, 1) && eq(record.args.payer, buyer) && eq(record.args.id, id))))
       : same(asset, zeroAddress)
@@ -5161,12 +4339,12 @@ export async function receipt(ctx, input) {
     if (!rewardEvent) return { verified: false };
     const info = struct(rawInfo, ["quantity", "creditedDay", "pending", "delivered"]);
     const gross = BigInt(paid.payout) + BigInt(rewardEvent.nominalCelery);
-    const calculated = wheelDrawReward({ ...cfg, stake: req.stake, gross, seed: req.seed, requestId: id });
     // Recover the exact pre-settlement pool from this settlement's accounting;
     // an end-of-previous-block pool can be stale after other transactions.
     const poolPre = BigInt(paid.pool) + BigInt(paid.swept) + BigInt(paid.payout) - (BigInt(req.stake) - BigInt(paid.fee) + BigInt(wheelAmount));
-    const target = BigInt(terms[0]), gamma = BigInt(terms[5]);
+    const target = BigInt(terms[0]), gamma = BigInt(terms[4]);
     if (poolPre < 0n || target === 0n) return { verified: false };
+    const calculated = wheelDrawReward({ ...cfg, stake: req.stake, gross, pool: poolPre, seed: req.seed, requestId: id });
     const factor = poolPre * WAD / target < WAD ? poolPre * WAD / target : WAD;
     const uncapped = BigInt(req.stake) * BigInt(paid.mult100) * factor / (100n * WAD);
     const cap = poolPre * gamma / 10000n, expectedGross = uncapped < cap ? uncapped : cap;
@@ -5178,8 +4356,8 @@ export async function receipt(ctx, input) {
         ? BigInt(rewardEvent.creditedDay) === 0n && (info.pending || info.delivered)
         : !!granted && !info.pending && info.delivered && eq(info.creditedDay, rewardEvent.creditedDay);
     const preSweep = poolPre + BigInt(req.stake) - BigInt(paid.fee) + BigInt(wheelAmount) - BigInt(paid.payout);
-    const ceiling = target * BigInt(terms[6]) / 10000n;
-    const expectedSweep = BigInt(terms[6]) === 0n || preSweep <= ceiling ? 0n : preSweep - ceiling;
+    const ceiling = target * BigInt(terms[5]) / 10000n;
+    const expectedSweep = BigInt(terms[5]) === 0n || preSweep <= ceiling ? 0n : preSweep - ceiling;
     return { verified: preSweep >= 0n && eq(expectedSweep, paid.swept) && eq(preSweep - expectedSweep, paid.pool) &&
       eq(gross, expectedGross) && eq(calculated.nominal, rewardEvent.nominalCelery) &&
       eq(calculated.celeryPayout, paid.payout) && eq(calculated.quantity, rewardEvent.quantity) && eq(info.quantity, calculated.quantity) && stateValid,
@@ -5219,28 +4397,32 @@ export async function receipt(ctx, input) {
     const reward = await wheelRewardSettlement(id, req, paid, configVersion, terms, split.wheelAmount, wheelRewardTerms(rawCfg), info);
     // The payout is emitted before this request's distribution; a sweep is
     // emitted after it. Bound each to this spin so batch events cannot be reused.
-    const distributionIndex = events.findIndex((e) => e.contract === "feeRouter" && e.eventName === "FeeDistributed" &&
+    const distributionIndex = events.findIndex((e) => e.contract === "gateway" && e.eventName === "FeeDistributed" &&
       eq(e.args.source, 5) && eq(e.args.collector, ctx.addresses.wheel) && eq(e.args.id, id));
     const paidIndex = events.indexOf(paidEvent);
     let previous = distributionIndex - 1;
-    while (previous >= 0 && !(events[previous].contract === "feeRouter" && events[previous].eventName === "FeeDistributed")) previous--;
+    while (previous >= 0 && !(events[previous].contract === "gateway" && events[previous].eventName === "FeeDistributed")) previous--;
     const before = events.slice(previous + 1, distributionIndex), after = events.slice(distributionIndex + 1, paidIndex);
     const flow = (items, from, to) => items.filter((e) => e.contract === "celery" && e.eventName === "Transfer" &&
       eq(e.args.from, from) && eq(e.args.to, to)).reduce((sum, e) => sum + BigInt(e.args.value), 0n);
     const swept = BigInt(paid.swept);
     const sweepRecords = after.filter((e) => e.contract === "treasury" && e.eventName === "FeeCollected" &&
-      eq(e.args.collector, ctx.addresses.wheel) && eq(e.args.asset, ctx.addresses.celery) && eq(e.args.source, 5) &&
-      eq(e.args.protocol, swept) && eq(e.args.lp, 0));
-    const sweepRoutes = after.filter((e) => e.contract === "feeRouter" && e.eventName === "WheelSweepRouted" && eq(e.args.amount, swept));
+      eq(e.args.collector, ctx.addresses.wheel) && eq(e.args.asset, ctx.addresses.celery) && eq(e.args.source, 4) &&
+      eq(e.args.protocol, swept));
+    const sweepRoutes = after.filter((e) => e.contract === "gateway" && e.eventName === "WheelSweepRouted" && eq(e.args.amount, swept));
+    const sweepForwards = after.filter((e) => e.contract === "treasury" && e.eventName === "ProtocolIncomeForwarded" &&
+      eq(e.args.asset, ctx.addresses.celery) && eq(e.args.amount, swept));
     const verified = distributionIndex >= 0 && paidIndex > distributionIndex &&
-      !after.some((e) => e.contract === "feeRouter" && e.eventName === "FeeDistributed") &&
+      !after.some((e) => e.contract === "gateway" && e.eventName === "FeeDistributed") &&
       Number(req.status) === 3 && eq(paid.buyer, req.buyer) && eq(paid.stake, req.stake) &&
       eq(paid.mult100, req.mult100) && eq(paid.mult100, values[hit]) && eq(paid.payout, req.payout) &&
       eq(paid.fee, fee) && eq(paid.burned, split.burned) && reward.verified &&
       flow(before, ctx.addresses.wheel, req.buyer) === BigInt(paid.payout) &&
-      flow(after, ctx.addresses.wheel, ctx.addresses.feeRouter) === swept &&
-      flow(after, ctx.addresses.feeRouter, ctx.addresses.treasury) === swept &&
-      sweepRecords.length === (swept > 0n ? 1 : 0) && sweepRoutes.length === (swept > 0n ? 1 : 0);
+      flow(after, ctx.addresses.wheel, ctx.addresses.gateway) === swept &&
+      flow(after, ctx.addresses.gateway, ctx.addresses.treasury) === swept &&
+      sweepRecords.length === (swept > 0n ? 1 : 0) && sweepRoutes.length === (swept > 0n ? 1 : 0) &&
+      (!ctx.addresses.vault || (swept === 0n ? sweepForwards.length === 0 :
+        sweepForwards.length === 1 && flow(after, ctx.addresses.treasury, sweepForwards[0].args.vault) === swept));
     return { verified, configVersion, feePolicyVersion: feeVersion, fee: split, reward };
   };
   // Direct and queued reforge settlements share the same event, fee and NFT checks.
@@ -5252,7 +4434,7 @@ export async function receipt(ctx, input) {
     const find = (contract, name, predicate) => matching(contract, name, predicate)[0]?.args;
     let effects =
       has("reforge", "ReforgeFinished", (e) => eq(e.requestId, id) && eq(e.tokenId, req.tokenId) && eq(e.buyer, req.buyer)) &&
-      has("nft", req.genesMode && !(Number(req.mask) & 0x80) ? "GenesReforged" : "ReforgeFinished", (e) =>
+      has("attributes", "ReforgeFinished", (e) =>
         eq(e.tokenId, req.tokenId) && eq(e.lockKey, req.lockKey) && eq(e.revision, BigInt(req.lockedRevision) + 1n) &&
         Number(e.used) >= 1 && Number(e.used) <= 255) &&
       await settled("reforge", id, "celery", req.fee, await feeBurn("reforge", id, req.fee), section);
@@ -5265,11 +4447,11 @@ export async function receipt(ctx, input) {
         ctx.addresses.nft,
         r.blockNumber,
       );
-      if (req.genesMode || queued) before = await ctx.read("nft", "getToken", [req.tokenId], ctx.addresses.nft, r.blockNumber - 1n);
-      if (req.genesMode && (Number(req.mask) & 0x80)) {
-        const mask = Number(req.mask) & 0x7f;
-        const e = find("nft", "ReforgeFinished", (x) => eq(x.tokenId, req.tokenId) && eq(x.lockKey, req.lockKey));
-        const geneEvent = find("nft", "GenesReforged", (x) => eq(x.tokenId, req.tokenId) && eq(x.lockKey, req.lockKey));
+      before = await ctx.read("nft", "getToken", [req.tokenId], ctx.addresses.nft, r.blockNumber - 1n);
+      {
+        const mask = Number(req.mask);
+        const e = find("attributes", "ReforgeFinished", (x) => eq(x.tokenId, req.tokenId) && eq(x.lockKey, req.lockKey));
+        const geneEvent = find("attributes", "GenesReforged", (x) => eq(x.tokenId, req.tokenId) && eq(x.lockKey, req.lockKey));
         let oldGenes, newGenes, oldBattle, newBattle;
         try {
           oldGenes = decodeGenes(req.beforeGenes); newGenes = decodeGenes(token.traits.genes);
@@ -5288,64 +4470,38 @@ export async function receipt(ctx, input) {
             : !req.positiveOnly || Number(word.bps) >= 0) &&
           Number(token.rerollsUsed) === Number(before.rerollsUsed) + 1 && Number(e.used) === Number(token.rerollsUsed) &&
           Number(token.genesChangedAt) === Number(geneChanged ? block.timestamp : before.genesChangedAt) &&
-          !token.locked && !token.reforgeGenes && !token.externalLocked && eq(token.owner, req.buyer) &&
+          !token.locked && !token.reforgeLocked && !token.externalLocked && eq(token.owner, req.buyer) &&
           BigInt(token.revision) === BigInt(req.lockedRevision) + 1n);
-      } else if (req.genesMode) {
-        const e = find("nft", "GenesReforged", (e) => eq(e.tokenId, req.tokenId) && eq(e.lockKey, req.lockKey));
-        let oldGenes, newGenes, oldBattle, newBattle;
-        try { oldGenes = decodeGenes(req.beforeGenes); newGenes = decodeGenes(token.traits.genes); oldBattle = tokenBattleStats(before); newBattle = tokenBattleStats(token); } catch {}
-        effects = Boolean(oldGenes && newGenes && oldBattle && newBattle && e && eq(e.oldGenes, req.beforeGenes) && eq(e.newGenes, token.traits.genes) &&
-          oldBattle.attack + oldBattle.defense + oldBattle.speed === newBattle.attack + newBattle.defense + newBattle.speed &&
-          json(oldBattle.multipliersBps) === json(newBattle.multipliersBps) &&
-          newGenes.P === oldGenes.P && (!(Number(req.mask) & 1) || (newBattle.attack === oldBattle.attack && newBattle.defense === oldBattle.defense && newBattle.speed === oldBattle.speed)) &&
-          (!(Number(req.mask) & 2) || newGenes.element === oldGenes.element) &&
-          ["quality", "position", "capacity", "setTier", "roundId", "baseValue"].every((f) => eq(before.traits[f], token.traits[f])) &&
-          json(before.traits.affixes) === json(token.traits.affixes) && json(req.beforeAffixes) === json(token.traits.affixes) &&
-          Number(token.rerollsUsed) === Number(before.rerollsUsed) + 1 && Number(e.used) === Number(token.rerollsUsed) &&
-          Number(token.genesChangedAt) === Number(block.timestamp) && !token.locked && !token.reforgeGenes && !token.externalLocked &&
-          eq(token.owner, req.buyer) && BigInt(token.revision) === BigInt(req.lockedRevision) + 1n);
-      } else {
-        effects = token.traits.affixes
-          .slice(0, Number(token.traits.capacity))
-          .every((word, index) =>
-            Number(req.mask) & (1 << index)
-              ? ["kind", "quality", "bps", "absolute"].every(
-                  (field) => word[field] === req.beforeAffixes[index][field],
-                )
-              : !req.positiveOnly || Number(word.bps) >= 0,
-          );
       }
     }
     if (queued && effects) {
       // Reads at block boundaries cannot distinguish intermediate states in the
       // same block. Require the request's exact lock before, and its exact final
       // revision after, otherwise report the batch as unverified.
-      const [consumer, target] = await ctx.read("random", "futureRequests", [id], ctx.addresses.random, r.blockNumber);
-      const seed = await ctx.read("random", "seedOf", [id], ctx.addresses.random, r.blockNumber);
-      const finishName = req.genesMode && !(Number(req.mask) & 0x80) ? "GenesReforged" : "ReforgeFinished";
+      const [consumer, target] = await ctx.read("random", "futureRequests", [id], receiptRandom, r.blockNumber);
+      const seed = await ctx.read("random", "seedOf", [id], receiptRandom, r.blockNumber);
+      const finishName = "ReforgeFinished";
       const finishes = matching("reforge", "ReforgeFinished", (e) => eq(e.requestId, id));
-      const nftFinishes = matching("nft", finishName, (e) => eq(e.tokenId, req.tokenId) && eq(e.lockKey, req.lockKey));
-      const genesEvents = matching("nft", "GenesReforged", (e) => eq(e.tokenId, req.tokenId) && eq(e.lockKey, req.lockKey));
-      const expectedGenesEvents = req.genesMode && (!(Number(req.mask) & 0x80) || (Number(req.mask) & 0x78) !== 0x78) ? 1 : 0;
+      const nftFinishes = matching("attributes", finishName, (e) => eq(e.tokenId, req.tokenId) && eq(e.lockKey, req.lockKey));
+      const genesEvents = matching("attributes", "GenesReforged", (e) => eq(e.tokenId, req.tokenId) && eq(e.lockKey, req.lockKey));
+      const expectedGenesEvents = (Number(req.mask) & 0x78) !== 0x78 ? 1 : 0;
       const unchanged = ["quality", "position", "capacity", "setTier", "roundId", "baseValue"];
       effects = Number(req.status) === 3 && BigInt(req.seed) > 0n && eq(seed, req.seed) &&
         eq(consumer, ctx.addresses.reforge) && BigInt(target) > 0n && BigInt(target) < r.blockNumber &&
         finishes.length === 1 && nftFinishes.length === 1 && genesEvents.length === expectedGenesEvents &&
         before.locked && !before.upgradeLocked && !before.externalLocked &&
-        Boolean(before.reforgeGenes) === Boolean(req.genesMode) && eq(before.owner, req.buyer) &&
+        before.reforgeLocked && eq(before.owner, req.buyer) &&
         eq(before.lockBeneficiary, req.buyer) && eq(before.lockKey, req.lockKey) &&
         eq(before.protectionMask, req.mask) && eq(before.revision, req.lockedRevision) &&
         json(before.traits.affixes) === json(req.beforeAffixes) &&
-        (!req.genesMode || eq(before.traits.genes, req.beforeGenes)) &&
-        !token.locked && !token.upgradeLocked && !token.reforgeGenes && !token.externalLocked &&
+        eq(before.traits.genes, req.beforeGenes) &&
+        !token.locked && !token.upgradeLocked && !token.reforgeLocked && !token.externalLocked &&
         eq(token.lockKey, zeroHash) && eq(token.lockBeneficiary, zeroAddress) && eq(token.owner, req.buyer) &&
         BigInt(token.revision) === BigInt(req.lockedRevision) + 1n &&
         Number(token.rerollsUsed) === Number(before.rerollsUsed) + 1 &&
         Number(nftFinishes[0].args.used) === Number(token.rerollsUsed) &&
         unchanged.every((f) => eq(before.traits[f], token.traits[f])) &&
-        ["attackMultiplierBps", "defenseMultiplierBps", "speedMultiplierBps", "tierChangedAt"].every((f) => eq(before[f], token[f])) &&
-        (req.genesMode || (eq(before.traits.genes, token.traits.genes) && eq(before.genesChangedAt, token.genesChangedAt) &&
-          ["battleAttackOffset", "battleDefenseOffset", "battleSpeedOffset"].every((f) => eq(before[f], token[f]))));
+        ["attackMultiplierBps", "defenseMultiplierBps", "speedMultiplierBps", "tierChangedAt"].every((f) => eq(before[f], token[f]));
     }
     return Boolean(effects);
   };
@@ -5368,8 +4524,8 @@ export async function receipt(ctx, input) {
       !Array.isArray(req.lockedRevisions) || req.lockedRevisions.length !== wanted) return { kind, requestId: id, verified: false };
     const assets = kind === "upgrade" ? [...ids, req.outputTokenId] : ids;
     if (new Set(assets.map(String)).size !== assets.length || !claimAssets(assets)) return { kind, requestId: id, verified: false };
-    const [consumer, target] = await ctx.read("random", "futureRequests", [id], ctx.addresses.random, r.blockNumber);
-    const seed = await ctx.read("random", "seedOf", [id], ctx.addresses.random, r.blockNumber);
+    const [consumer, target] = await ctx.read("random", "futureRequests", [id], receiptRandom, r.blockNumber);
+    const seed = await ctx.read("random", "seedOf", [id], receiptRandom, r.blockNumber);
     if (!eq(consumer, ctx.addresses[module]) || BigInt(target) <= 0n || BigInt(target) >= r.blockNumber || !eq(seed, req.seed))
       return { kind, requestId: id, verified: false };
     const end = section.indexOf(ends[0]);
@@ -5383,7 +4539,7 @@ export async function receipt(ctx, input) {
       const prior = await ctx.read("nft", "getToken", [ids[i]], ctx.addresses.nft, r.blockNumber - 1n);
       const after = await ctx.read("nft", "getToken", [ids[i]], ctx.addresses.nft, r.blockNumber);
       if (!prior.everMinted || !prior.locked || Boolean(prior.upgradeLocked) !== (kind !== "fusion") ||
-        prior.externalLocked || prior.reforgeGenes || Number(prior.protectionMask) !== 0 || !eq(prior.owner, req.buyer) ||
+        prior.externalLocked || prior.reforgeLocked || Number(prior.protectionMask) !== 0 || !eq(prior.owner, req.buyer) ||
         !eq(prior.lockBeneficiary, req.buyer) || !eq(prior.lockKey, req.lockKeys[i]) || !eq(prior.revision, req.lockedRevisions[i]))
         return { kind, requestId: id, verified: false };
       if (kind === "fusion") {
@@ -5398,8 +4554,8 @@ export async function receipt(ctx, input) {
         if (!eq(after.owner, req.buyer) || after.locked || after.upgradeLocked ||
           exact("nft", "Transfer", (e) => eq(e.tokenId, ids[i])).length !== 0) return { kind, requestId: id, verified: false };
       } else {
-        const consumed = exact("nft", kind === "fusion" ? "FusionConsumed" : "UpgradeConsumed", (e) =>
-          eq(e.tokenId, ids[i]) && eq(e.lockKey, req.lockKeys[i]) && eq(e.beneficiary, req.buyer));
+        const consumed = exact("nft", "GameplayLockConsumed", (e) =>
+          eq(e.tokenId, ids[i]) && eq(e.lockKey, req.lockKeys[i]) && eq(e.beneficiary, req.buyer) && eq(e.locker, ctx.addresses[module]));
         const transfers = exact("nft", "Transfer", (e) => eq(e.tokenId, ids[i]));
         if (!eq(after.owner, zeroAddress) || after.locked || !beforeEnd(consumed) || !beforeEnd(transfers) ||
           !eq(transfers[0].args.from, req.buyer) || !eq(transfers[0].args.to, zeroAddress) ||
@@ -5417,15 +4573,14 @@ export async function receipt(ctx, input) {
         return { kind, requestId: id, verified: false };
     }
     const settlementEvents = section.filter((e) =>
-      (e.contract === "feeRouter" && e.eventName === "FeeDistributed" && eq(e.args.id, id)) ||
+      (e.contract === "gateway" && e.eventName === "FeeDistributed" && eq(e.args.id, id)) ||
       (e.contract === "treasury" && ["FeeReleased", "FeeSettled", "DirectGameFeeRecorded"].includes(e.eventName) && eq(e.args.id, id)) ||
       (kind === "fusion" && e.contract === "fusion" && e.eventName === "FusionFeeCharged" && eq(e.args.requestId, id)) ||
-      (kind === "tierUpgrade" && e.contract === "nft" && ["TierUpgradeApplied", "BattleGrowthApplied"].includes(e.eventName) && eq(e.args.tokenId, ids[0])));
+      (kind === "tierUpgrade" && e.contract === "attributes" && ["TierUpgradeApplied", "BattleGrowthApplied"].includes(e.eventName) && eq(e.args.tokenId, ids[0])));
     if (settlementEvents.some((e) => section.indexOf(e) >= end)) return { kind, requestId: id, verified: false };
     if (kind === "fusion") {
       const merged = exact("fusion", "Merged", (e) => eq(e.account, req.buyer) && e.tokenIds.every((v, i) => eq(v, ids[i])));
-      const referral = exact("invites", "ReferralSettled", (e) => eq(e.account, req.buyer));
-      if (!beforeEnd(merged) || !beforeEnd(referral) || section.indexOf(referral[0]) >= section.indexOf(merged[0]))
+      if (!beforeEnd(merged))
         return { kind, requestId: id, verified: false };
     }
     // Require actual source logs to be inside this job, not another job's slice.
@@ -5451,14 +4606,14 @@ export async function receipt(ctx, input) {
   const fn = call?.functionName,
     a = call?.args || [];
   let effects = false;
-  let packSettlement, drawSettlement, queueSettlement;
+  let drawSettlement, queueSettlement;
   let fusionSettlement;
   let inviteRegistration;
   let upgradeSettlement;
   let tierUpgradeSettlement;
   let wheelResult;
   let nativeClaim;
-  let routerNativeClaim;
+  let gatewayNativeClaim;
   let historicalStateProblem;
   const queueFailureReason = (error) => {
     if (!historicalStateUnavailable(error)) return "Historical settlement evidence is unavailable or inconsistent.";
@@ -5467,46 +4622,18 @@ export async function receipt(ctx, input) {
   };
   try {
   if (r.status === "success") {
-    if (ctx.storedPacks && ((key === "packs" && ["claim", "claimBatch"].includes(fn)) || (key === "mint" && fn === "claimMint"))) {
-      const ids = fn === "claimBatch" ? a[0] : [a[0]];
-      const quantities = fn === "claimBatch" ? a[1] : fn === "claim" ? [a[1]] : null;
-      const openedEvents = events.filter((x) => x.contract === "packs" && x.eventName === "PacksOpened");
-      effects = openedEvents.length === ids.length && new Set(ids.map(String)).size === ids.length;
-      const opened = [];
-      for (const [i, id] of ids.entries()) {
-        const e = find("packs", "PacksOpened", (x) => eq(x.requestId, id));
-        const p = await ctx.read("packs", "getBatch", [id], ctx.addresses.packs, r.blockNumber);
-        const req = await ctx.read("mint", "getRequest", [id], ctx.addresses.mint, r.blockNumber);
-        const minted = events.filter((x) => x.contract === "mint" && x.eventName === "Minted" && eq(x.args.requestId, id));
-        const first = e && Number(p.batch.quantity) - Number(e.remaining) === Number(e.quantity);
-        effects = effects && !!e && eq(e.buyer, tx.from) && eq(p.batch.buyer, tx.from) &&
-          (quantities ? eq(e.quantity, quantities[i]) : Number(e.remaining) === 0) &&
-          BigInt(p.seed) > 0n && Number(p.batch.opened) >= Number(p.batch.quantity) - Number(e.remaining) &&
-          minted.length === Number(e.quantity) && e.tokenIds.length === Number(e.quantity) &&
-          e.tokenIds.every((tokenId) => nftTransfer(tokenId, zeroAddress, tx.from) && minted.some((x) => eq(x.args.tokenId, tokenId) && eq(x.args.buyer, tx.from))) &&
-          BigInt(req.celeryFee) === 0n && (!first || (BigInt(req.fee) === 0n || await settled("mint", id, "native", req.fee, 0n)));
-        if (e) opened.push({ requestId: id, quantity: e.quantity, remaining: e.remaining, tokenIds: e.tokenIds });
-      }
-      packSettlement = { operation: "open", batches: opened };
-    }
-    if (ctx.storedPacks && (key === "random" || key === "vrf") && fn === "recordBatch") {
-      const values = await Promise.all(a[0].map((id) => ctx.read("random", "seedOf", [id], ctx.addresses.random, r.blockNumber)));
-      const result = packRecordResult(a[0], values);
-      effects = result.effects;
-      packSettlement = result.settlement;
-    }
     if (key === "arena" || key === "season")
       effects = await arenaReceipt(ctx, { key, fn, a, tx, r, block, events, has, find, transfer });
     if (
       fn === "acceptOwnership" &&
-      ["rules", "oracle", "random", "nft", "celery", "treasury", "mint"].includes(key)
+      ["coreUpgradeManager", "rules", "oracle", "random", "nft", "celery", "treasury", "vault", "mint", "gate"].includes(key)
     )
       effects = has(
         key,
         "OwnershipTransferred",
         (e) => eq(e.newOwner, tx.from) && !eq(e.previousOwner, zeroAddress),
       );
-    if (fn === "approve" && ["usdt", "celery", "nft"].includes(key))
+    if (fn === "approve" && ["celery", "nft"].includes(key))
       effects = has(
         key,
         "Approval",
@@ -5524,7 +4651,7 @@ export async function receipt(ctx, input) {
       effects = before.locked && !after.locked && has("nft", "ExternalLockForceReleased", (e) =>
         eq(e.tokenId, a[0]) && eq(e.lockKey, before.lockKey) && eq(e.by, tx.from) && BigInt(e.revision) === BigInt(before.revision) + 1n);
     }
-    if (key === "mint" || (key === "invites" && fn === "requestMintPaymentWithInvite")) {
+    if (key === "mint") {
       if (fn === "claimTask") {
         const claimedEvent = find(
           "mint",
@@ -5560,14 +4687,7 @@ export async function receipt(ctx, input) {
           effects = split.verified && gatewayCeleryPayment(ctx.tasks, tx.from, purchase.celeryFee, events, true);
         }
       }
-      if (
-        fn === "requestMint" ||
-        fn === "requestMintPayment" ||
-        fn === "requestMintPaymentWithInvite"
-      ) {
-        const payment = fn !== "requestMint";
-        const offset = payment ? 1 : 0;
-        const mode = payment ? Number(a[2]) : 0;
+      if (fn === "requestMint") {
         const e = find(
           "mint",
           "MintRequested",
@@ -5575,9 +4695,9 @@ export async function receipt(ctx, input) {
             eq(e.buyer, tx.from) &&
             eq(e.roundId, a[0]) &&
             eq(e.quantity, a[1]) &&
-            eq(e.day, a[2 + offset]) &&
-            eq(e.roundVersion, a[3 + offset]) &&
-            BigInt(e.fee) <= BigInt(a[6 + offset]),
+            eq(e.day, a[2]) &&
+            eq(e.roundVersion, a[3]) &&
+            BigInt(e.fee) <= BigInt(a[6]),
         );
         const fees =
           e &&
@@ -5586,110 +4706,29 @@ export async function receipt(ctx, input) {
             "MintPayment",
             (f) =>
               eq(f.requestId, e.requestId) &&
-              Number(f.mode) === mode &&
-              eq(f.bnbFee, e.fee) &&
-              BigInt(f.celeryFee) <= (payment ? BigInt(a[8]) : 0n),
+              eq(f.bnbFee, e.fee),
           );
         const committed = e && find("mint", "DrawCreditsCommitted", (x) => eq(x.requestId, e.requestId));
         const paidCredits = committed ? Number(committed.quantity) : 0;
         effects =
           e &&
           fees &&
-          mode === 0 &&
           Number(e.slotMask) >= 0 && Number(e.slotMask) < (1 << 12) &&
           Number(fees.extraMask) >= 0 && Number(fees.extraMask) < (1 << 8) &&
           popcount(e.slotMask) + popcount(fees.extraMask) + paidCredits === Number(a[1]) &&
-          BigInt(fees.celeryFee) === 0n &&
           (BigInt(e.fee) === 0n ||
             escrow("mint", e.requestId, tx.from, "native", e.fee));
-        if (effects && fn === "requestMintPaymentWithInvite" && !same(a[9], zeroHash)) {
-          // The parent is immutable. A new binding emits a module event; an existing binding ignores the supplied code.
-          const registration = find("invites", "InviteCodeRegistered", (x) => eq(x.account, tx.from));
-          const [code, registeredCode, inviter] = await Promise.all([
-            ctx.read("invites", "codeFor", [tx.from], ctx.addresses.invites, r.blockNumber),
-            ctx.read("invites", "inviteCode", [tx.from], ctx.addresses.invites, r.blockNumber),
-            ctx.read("invites", "inviterOf", [tx.from], ctx.addresses.invites, r.blockNumber),
-          ]);
-          const owner = await ctx.read("invites", "codeOwner", [code], ctx.addresses.invites, r.blockNumber);
-          effects = !eq(code, zeroHash) && eq(registeredCode, code) && eq(owner, tx.from);
-          if (registration) {
-            const parent = await ctx.read("invites", "codeOwner", [a[9]], ctx.addresses.invites, r.blockNumber);
-            effects = effects && !eq(parent, zeroAddress) && !eq(parent, tx.from) &&
-              eq(registration.code, code) && eq(registration.inviter, parent) && eq(inviter, parent);
-          }
-        }
-        if (ctx.queuedDraw && effects) {
+        if (effects) {
           const req = await ctx.read("mint", "getRequest", [e.requestId], ctx.addresses.mint, r.blockNumber);
-          const [consumer, target] = await ctx.read("random", "futureRequests", [e.requestId], ctx.addresses.random, r.blockNumber);
-          const job = await ctx.read("settlementQueue", "job", [e.requestId], ctx.addresses.settlementQueue, r.blockNumber);
+          const [consumer, target] = await ctx.read("random", "futureRequests", [e.requestId], receiptRandom, r.blockNumber);
+          const job = await ctx.read("settlementQueue", "job", [e.requestId], receiptQueue, r.blockNumber);
           effects = queuedDrawRegistrationMatches({ request: req, job, consumer, target, requestId: e.requestId,
             buyer: tx.from, mint: ctx.addresses.mint, quantity: a[1], receiptBlock: r.blockNumber }) &&
             !events.some((x) => x.contract === "mint" && x.eventName === "Minted" && eq(x.args.requestId, e.requestId));
           drawSettlement = { operation: "draw", requestId: e.requestId, quantity: a[1], targetBlock: target, note: "Draw verified; queued for automatic minting" };
-        } else if (ctx.storedPacks && effects) {
-          const p = await ctx.read("packs", "getBatch", [e.requestId], ctx.addresses.packs, r.blockNumber);
-          const bought = find("packs", "PacksPurchased", (x) => eq(x.requestId, e.requestId));
-          effects = !!bought && eq(bought.buyer, tx.from) && eq(bought.quantity, a[1]) &&
-            eq(p.batch.buyer, tx.from) && eq(p.batch.quantity, a[1]) && Number(p.batch.opened) === 0 &&
-            [1n, 2n].includes(BigInt(p.batch.targetBlock) - r.blockNumber) && eq(bought.targetBlock, p.batch.targetBlock) &&
-            !events.some((x) => x.contract === "mint" && x.eventName === "Minted" && eq(x.args.requestId, e.requestId));
-          packSettlement = { operation: "purchase", requestId: e.requestId, quantity: a[1], targetBlock: p.batch.targetBlock, opened: 0, note: ctx.queuedRandomness ? "Purchase verified; queued for automatic opening" : "Purchase verified; opening needs separate authorization" };
-        } else if (ctx.instantRandomness && effects) {
-          const req = await ctx.read("mint", "getRequest", [e.requestId], ctx.addresses.mint, r.blockNumber);
-          const minted = events.filter((x) => x.contract === "mint" && x.eventName === "Minted" && eq(x.args.requestId, e.requestId));
-          effects = Number(req.status) === 3 && eq(req.seed, e.requestId) && eq(req.buyer, tx.from) &&
-            has("mint", "MintClaimed", (x) => eq(x.requestId, e.requestId) && eq(x.buyer, tx.from) && eq(x.quantity, e.quantity)) &&
-            minted.length === Number(e.quantity) && minted.every((x) => eq(x.args.buyer, tx.from) && nftTransfer(x.args.tokenId, zeroAddress, tx.from)) &&
-            BigInt(req.celeryFee) === 0n && (BigInt(req.fee) === 0n || await settled("mint", e.requestId, "native", req.fee, 0n));
         }
       }
-      if (fn === "claimMint" && !ctx.storedPacks) {
-        const e = find("mint", "MintClaimed", (e) => eq(e.requestId, a[0]));
-        if (e) {
-          const request = await ctx.read(
-            "mint",
-            "getRequest",
-            [a[0]],
-            ctx.addresses.mint,
-            r.blockNumber,
-          );
-          const minted = events.filter(
-            (x) =>
-              x.contract === "mint" &&
-              x.eventName === "Minted" &&
-              eq(x.args.requestId, a[0]),
-          );
-          effects =
-            eq(e.buyer, request.buyer) &&
-            eq(e.quantity, request.quantity) &&
-            minted.length === Number(e.quantity) &&
-            minted.every(
-              (x) =>
-                eq(x.args.buyer, e.buyer) &&
-                nftTransfer(x.args.tokenId, zeroAddress, e.buyer),
-            ) &&
-            BigInt(request.celeryFee) === 0n &&
-            (BigInt(request.fee) === 0n || await settled("mint", a[0], "native", request.fee, 0n));
-        }
-      }
-      if (fn === "refundMint") {
-        const e = find("mint", "MintRefunded", (e) => eq(e.requestId, a[0]));
-        if (e) {
-          const request = await ctx.read(
-            "mint",
-            "getRequest",
-            [a[0]],
-            ctx.addresses.mint,
-            r.blockNumber,
-          );
-          effects =
-            eq(e.buyer, request.buyer) &&
-            eq(e.fee, request.fee) &&
-            BigInt(request.celeryFee) === 0n &&
-            (BigInt(request.fee) === 0n || refunded("mint", a[0], request.buyer, "native", request.fee));
-        }
-      }
-      if (["createRound", "createPackRound"].includes(fn)) {
+      if (fn === "createRound") {
         const e = find("mint", "RoundCreated", (e) => Number(e.version) === 1);
         if (e) {
           const round = await ctx.read("mint", "getRound", [Number(e.roundId)], ctx.addresses.mint, r.blockNumber);
@@ -5711,10 +4750,8 @@ export async function receipt(ctx, input) {
         );
     }
     if (key === "reforge") {
-      if (["requestReforge", "requestReforgeMode", "requestReforgeGenes", "requestUnifiedReforge"].includes(fn)) {
-        const unified = fn === "requestUnifiedReforge";
-        const genesMode = fn === "requestReforgeGenes" || unified;
-        const storedMask = unified ? Number(a[1]) | 0x80 : a[1];
+      if (fn === "requestUnifiedReforge") {
+        const storedMask = Number(a[1]);
         const e = find(
           "reforge",
           "ReforgeRequested",
@@ -5736,9 +4773,8 @@ export async function receipt(ctx, input) {
           ));
         effects =
           e &&
-          Boolean(req.genesMode) === genesMode &&
-          (!genesMode || BigInt(req.beforeGenes) === BigInt(await ctx.read("nft", "genesOf", [a[0]], ctx.addresses.nft, r.blockNumber - 1n))) &&
-          req.positiveOnly === (["requestReforgeMode", "requestUnifiedReforge"].includes(fn) ? a[4] : false) &&
+          BigInt(req.beforeGenes) === BigInt((await ctx.read("nft", "getToken", [a[0]], ctx.addresses.nft, r.blockNumber - 1n)).traits.genes) &&
+          req.positiveOnly === a[4] &&
           eq(req.buyer, tx.from) &&
           eq(req.tokenId, a[0]) &&
           eq(req.mask, storedMask) &&
@@ -5747,63 +4783,26 @@ export async function receipt(ctx, input) {
           eq(req.lockedRevision, e.lockedRevision) &&
           has(
             "nft",
-            genesMode ? "GenesReserved" : "ReforgeReserved",
+            "GameplayLockReserved",
             (n) =>
               eq(n.tokenId, a[0]) &&
               eq(n.lockKey, e.lockKey) &&
               eq(n.beneficiary, tx.from) &&
-              eq(genesMode ? n.gmask : n.mask, storedMask) &&
+              eq(n.data, storedMask) && eq(n.locker, ctx.addresses.reforge) &&
               eq(n.revision, e.lockedRevision),
           ) &&
           escrow("reforge", e.requestId, tx.from, "celery", e.fee);
-        if (ctx.instantRandomness && effects) {
-          effects = Number(req.status) === 3 && eq(req.seed, e.requestId) &&
-            has("reforge", "ReforgeFinished", (x) => eq(x.requestId, e.requestId) && eq(x.tokenId, req.tokenId) && eq(x.buyer, req.buyer)) &&
-            has("nft", genesMode && !unified ? "GenesReforged" : "ReforgeFinished", (x) => eq(x.tokenId, req.tokenId) && eq(x.lockKey, req.lockKey) && eq(x.revision, BigInt(req.lockedRevision) + 1n)) &&
-            await settled("reforge", e.requestId, "celery", req.fee, await feeBurn("reforge", e.requestId, req.fee));
-        }
       }
-      if (fn === "finishReforge" || fn === "refundReforge") {
-        const req = await ctx.read(
-          "reforge",
-          "getRequest",
-          [a[0]],
-          ctx.addresses.reforge,
-          r.blockNumber,
-        );
-        if (fn === "finishReforge") effects = await verifyReforgeFinish(a[0], req);
-        if (fn === "refundReforge")
-          effects =
-            has(
-              "reforge",
-              "ReforgeRefunded",
-              (e) =>
-                eq(e.requestId, a[0]) &&
-                eq(e.tokenId, req.tokenId) &&
-                eq(e.buyer, req.buyer) &&
-                eq(e.fee, req.fee),
-            ) &&
-            has(
-              "nft",
-              "ReforgeCancelled",
-              (e) =>
-                eq(e.tokenId, req.tokenId) &&
-                eq(e.lockKey, req.lockKey) &&
-                eq(e.revision, BigInt(req.lockedRevision) + 1n),
-            ) &&
-            refunded("reforge", a[0], req.buyer, "celery", req.fee);
-      }
+
     }
     if (
       key === "upgrade" &&
-      ["requestUpgrade", "finishUpgrade", "refundUpgrade"].includes(fn)
+      ["requestUpgrade", "finishUpgrade"].includes(fn)
     ) {
       const eventName =
         fn === "requestUpgrade"
           ? "UpgradeRequested"
-          : fn === "finishUpgrade"
-            ? "UpgradeFinished"
-            : "UpgradeRefunded";
+          : "UpgradeFinished";
       const e = find("upgrade", eventName, (e) =>
         fn === "requestUpgrade"
           ? eq(e.buyer, tx.from) &&
@@ -5850,11 +4849,12 @@ export async function receipt(ctx, input) {
                 BigInt(req.lockedRevisions[i]) === BigInt(a[1][i]) + 1n &&
                 has(
                   "nft",
-                  "UpgradeReserved",
+                  "GameplayLockReserved",
                   (n) =>
                     eq(n.tokenId, id) &&
                     eq(n.lockKey, req.lockKeys[i]) &&
                     eq(n.beneficiary, req.buyer) &&
+                    eq(n.locker, ctx.addresses.upgrade) && eq(n.data, 0) &&
                     eq(n.revision, req.lockedRevisions[i]),
                 ),
             ) &&
@@ -5863,21 +4863,11 @@ export async function receipt(ctx, input) {
               await ctx.read(
                 "treasury",
                 "grossFee",
-                [ctx.addresses.celery, 4],
+                [ctx.addresses.celery, 3],
                 ctx.addresses.treasury,
                 r.blockNumber,
               ),
             ) >= fee;
-          if (ctx.instantRandomness && effects) {
-            const out = await ctx.read("nft", "getToken", [req.outputTokenId], ctx.addresses.nft, r.blockNumber);
-            effects = Number(req.status) === 3 && eq(req.seed, e.requestId) &&
-              has("upgrade", "UpgradeFinished", (x) => eq(x.requestId, e.requestId) && eq(x.tokenId, req.outputTokenId) && eq(x.buyer, req.buyer)) &&
-              req.tokenIds.every((id, i) => nftTransfer(id, req.buyer, zeroAddress) &&
-                has("nft", "UpgradeConsumed", (n) => eq(n.tokenId, id) && eq(n.lockKey, req.lockKeys[i]) && eq(n.beneficiary, req.buyer))) &&
-              nftTransfer(req.outputTokenId, zeroAddress, req.buyer) && eq(out.owner, req.buyer) &&
-              Number(out.traits.quality) === Number(req.targetQuality) && Number(out.traits.position) === Number(req.position) &&
-              await settled("upgrade", e.requestId, "celery", req.fee, burn);
-          }
         } else if (fn === "finishUpgrade") {
           const token = await ctx.read(
             "nft",
@@ -5896,11 +4886,11 @@ export async function receipt(ctx, input) {
                 nftTransfer(id, req.buyer, zeroAddress) &&
                 has(
                   "nft",
-                  "UpgradeConsumed",
+                  "GameplayLockConsumed",
                   (n) =>
                     eq(n.tokenId, id) &&
                     eq(n.lockKey, req.lockKeys[i]) &&
-                    eq(n.beneficiary, req.buyer),
+                    eq(n.beneficiary, req.buyer) && eq(n.locker, ctx.addresses.upgrade),
                 ),
             ) &&
             nftTransfer(e.tokenId, zeroAddress, req.buyer) &&
@@ -5920,7 +4910,7 @@ export async function receipt(ctx, input) {
               await ctx.read(
                 "treasury",
                 "settledFee",
-                [ctx.addresses.celery, 4],
+                [ctx.addresses.celery, 3],
                 ctx.addresses.treasury,
                 r.blockNumber,
               ),
@@ -5929,47 +4919,11 @@ export async function receipt(ctx, input) {
               await ctx.read(
                 "treasury",
                 "burnedFee",
-                [ctx.addresses.celery, 4],
+                [ctx.addresses.celery, 3],
                 ctx.addresses.treasury,
                 r.blockNumber,
               ),
-            ) >= burn &&
-            (Number(
-              await ctx.read(
-                "mint",
-                "taskProgress",
-                [req.buyer, BigInt(block.timestamp) / 86400n],
-                ctx.addresses.mint,
-                r.blockNumber,
-              ),
-            ) &
-              64) !==
-              0;
-        } else {
-          effects =
-            validRequest &&
-            Number(req.status) === 4 &&
-            eq(e.fee, req.fee) &&
-            req.tokenIds.every((id, i) =>
-              has(
-                "nft",
-                "UpgradeCancelled",
-                (n) =>
-                  eq(n.tokenId, id) &&
-                  eq(n.lockKey, req.lockKeys[i]) &&
-                  BigInt(n.revision) === BigInt(req.lockedRevisions[i]) + 1n,
-              ),
-            ) &&
-            refunded("upgrade", e.requestId, req.buyer, "celery", req.fee) &&
-            BigInt(
-              await ctx.read(
-                "treasury",
-                "refundedFee",
-                [ctx.addresses.celery, 4],
-                ctx.addresses.treasury,
-                r.blockNumber,
-              ),
-            ) >= fee;
+            ) >= burn;
         }
         upgradeSettlement = {
           requestId: e.requestId,
@@ -5980,13 +4934,13 @@ export async function receipt(ctx, input) {
           position: req.position,
           outputTokenId: req.outputTokenId,
           fee,
-          feeSource: 4,
+          feeSource: 3,
         };
       }
     }
-    if (key === "upgrade" && ["requestTierUpgrade","finishTierUpgrade","refundTierUpgrade"].includes(fn)) {
+    if (key === "upgrade" && ["requestTierUpgrade","finishTierUpgrade"].includes(fn)) {
       const requesting=fn==="requestTierUpgrade", finishing=fn==="finishTierUpgrade";
-      const name=requesting?"TierUpgradeRequested":finishing?"TierUpgradeFinished":"TierUpgradeRefunded";
+      const name=requesting?"TierUpgradeRequested":"TierUpgradeFinished";
       const e=find("upgrade",name,e=>requesting ? eq(e.buyer,tx.from) && eq(e.mainTokenId,a[0][0])
         && e.materialIds.every((id,i)=>eq(id,a[0][i+1])) && BigInt(e.fee)<=BigInt(a[2]) : eq(e.requestId,a[0]));
       if(e) {
@@ -6006,45 +4960,15 @@ export async function receipt(ctx, input) {
           && Number(main.traits.position)===Number(req.position)
           && same(tierMainHash(ctx,main,source),req.mainStateHash)
           && (!rolled || Boolean(req.succeeded)===tierRoll(req.seed,e.requestId,p));
-        if(requesting && ctx.instantRandomness) {
-          const finished=find("upgrade","TierUpgradeFinished",x=>eq(x.requestId,e.requestId));
-          const to=req.succeeded?target:source;
-          const beforeMain=await ctx.read("nft","getToken",[req.tokenIds[0]],ctx.addresses.nft,r.blockNumber-1n);
-          const beforeBattle=tokenBattleStats(beforeMain), afterBattle=tokenBattleStats(main);
-          const increments=req.succeeded?battleGrowthSteps(req.seed,e.requestId,...growthBounds):[0,0,0];
-          const growthOk=afterBattle.multipliersBps.every((m,i)=>m===beforeBattle.multipliersBps[i]+increments[i])
-            && Number(main.tierChangedAt??0)===(req.succeeded?Number(block.timestamp):Number(beforeMain.tierChangedAt??0))
-            && (req.succeeded ? has("nft","BattleGrowthApplied",g=>eq(g.tokenId,req.tokenIds[0])
-              && g.growthBps.every((x,i)=>Number(x)===increments[i])
-              && g.beforeBps.every((x,i)=>Number(x)===beforeBattle.multipliersBps[i])
-              && g.afterBps.every((x,i)=>Number(x)===afterBattle.multipliersBps[i]))
-              : !has("nft","BattleGrowthApplied",g=>eq(g.tokenId,req.tokenIds[0])));
-          effects=valid && growthOk && Number(req.status)===3 && eq(req.seed,e.requestId) && eq(req.buyer,tx.from) && eq(e.fee,fee)
-            && eq(e.quality,req.quality) && eq(e.sourceTier,source) && eq(e.targetTier,target)
-            && eq(e.position,req.position) && eq(e.successBps,p) && !!finished
-            && eq(finished.tokenId,req.tokenIds[0]) && eq(finished.buyer,req.buyer)
-            && Boolean(finished.succeeded)===Boolean(req.succeeded) && eq(finished.fromTier,source) && eq(finished.toTier,to)
-            && req.tokenIds.every((id,i)=>eq(id,a[0][i]) && BigInt(req.lockedRevisions[i])===BigInt(a[1][i])+1n
-              && has("nft","UpgradeReserved",n=>eq(n.tokenId,id) && eq(n.lockKey,req.lockKeys[i])
-                && eq(n.beneficiary,req.buyer) && eq(n.revision,req.lockedRevisions[i])))
-            && Number(main.traits.setTier)===to && !main.locked && !main.upgradeLocked
-            && !has("nft","Transfer",n=>eq(n.tokenId,req.tokenIds[0]))
-            && BigInt(main.revision)===BigInt(req.lockedRevisions[0])+1n
-            && has("nft","TierUpgradeApplied",n=>eq(n.tokenId,req.tokenIds[0]) && Boolean(n.succeeded)===Boolean(req.succeeded)
-              && eq(n.fromTier,source) && eq(n.toTier,to) && eq(n.revision,main.revision))
-            && req.tokenIds.slice(1).every((id,index)=>eq(cards[index+1].owner,zeroAddress) && nftTransfer(id,req.buyer,zeroAddress)
-              && has("nft","UpgradeConsumed",n=>eq(n.tokenId,id) && eq(n.lockKey,req.lockKeys[index+1]) && eq(n.beneficiary,req.buyer)))
-            && escrow("upgrade",e.requestId,req.buyer,"celery",fee) && await settled("upgrade",e.requestId,"celery",fee,burn)
-            && (Number(await read("mint","taskProgress",[req.buyer,BigInt(block.timestamp)/86400n]))&64)!==0;
-        } else if(requesting) {
+        if(requesting) {
           effects=valid && Number(req.status)===1 && eq(req.buyer,tx.from) && eq(e.fee,fee)
             && eq(e.quality,req.quality) && eq(e.sourceTier,source) && eq(e.targetTier,target)
             && eq(e.position,req.position) && eq(e.successBps,p)
             && req.tokenIds.every((id,i)=>eq(id,a[0][i]) && BigInt(req.lockedRevisions[i])===BigInt(a[1][i])+1n
               && cards[i].locked && cards[i].upgradeLocked && eq(cards[i].owner,req.buyer)
               && eq(cards[i].lockKey,req.lockKeys[i]) && eq(cards[i].revision,req.lockedRevisions[i])
-              && has("nft","UpgradeReserved",n=>eq(n.tokenId,id) && eq(n.lockKey,req.lockKeys[i])
-                && eq(n.beneficiary,req.buyer) && eq(n.revision,req.lockedRevisions[i])))
+              && has("nft","GameplayLockReserved",n=>eq(n.tokenId,id) && eq(n.lockKey,req.lockKeys[i])
+                && eq(n.beneficiary,req.buyer) && eq(n.locker,ctx.addresses.upgrade) && eq(n.data,0) && eq(n.revision,req.lockedRevisions[i])))
             && escrow("upgrade",e.requestId,req.buyer,"celery",fee);
         } else if(finishing) {
           const to=req.succeeded?target:source;
@@ -6053,34 +4977,27 @@ export async function receipt(ctx, input) {
           const increments=req.succeeded?battleGrowthSteps(req.seed,e.requestId,...growthBounds):[0,0,0];
           const growthOk=afterBattle.multipliersBps.every((m,i)=>m===beforeBattle.multipliersBps[i]+increments[i])
             && Number(main.tierChangedAt??0)===(req.succeeded?Number(block.timestamp):Number(beforeMain.tierChangedAt??0))
-            && (req.succeeded ? has("nft","BattleGrowthApplied",g=>eq(g.tokenId,req.tokenIds[0])
+            && (req.succeeded ? has("attributes","BattleGrowthApplied",g=>eq(g.tokenId,req.tokenIds[0])
               && g.growthBps.every((x,i)=>Number(x)===increments[i])
               && g.beforeBps.every((x,i)=>Number(x)===beforeBattle.multipliersBps[i])
               && g.afterBps.every((x,i)=>Number(x)===afterBattle.multipliersBps[i]))
-              : !has("nft","BattleGrowthApplied",g=>eq(g.tokenId,req.tokenIds[0])));
+              : !has("attributes","BattleGrowthApplied",g=>eq(g.tokenId,req.tokenIds[0])));
           effects=valid && growthOk && Number(req.status)===3 && Boolean(e.succeeded)===Boolean(req.succeeded)
             && eq(e.tokenId,req.tokenIds[0]) && eq(e.fromTier,source) && eq(e.toTier,to)
             && Number(main.traits.setTier)===to && !main.locked && !main.upgradeLocked
             && BigInt(main.revision)===BigInt(req.lockedRevisions[0])+1n
             && !has("nft","Transfer",n=>eq(n.tokenId,req.tokenIds[0]))
-            && has("nft","TierUpgradeApplied",n=>eq(n.tokenId,req.tokenIds[0]) && Boolean(n.succeeded)===Boolean(req.succeeded)
+            && has("attributes","TierUpgradeApplied",n=>eq(n.tokenId,req.tokenIds[0]) && Boolean(n.succeeded)===Boolean(req.succeeded)
               && eq(n.fromTier,source) && eq(n.toTier,to) && eq(n.revision,main.revision))
             && req.tokenIds.slice(1).every((id,index)=>{
               const i=index+1;
               return eq(cards[i].owner,zeroAddress) && !cards[i].locked && nftTransfer(id,req.buyer,zeroAddress)
-                && has("nft","UpgradeConsumed",n=>eq(n.tokenId,id) && eq(n.lockKey,req.lockKeys[i]) && eq(n.beneficiary,req.buyer));
-            }) && await settled("upgrade",e.requestId,"celery",fee,burn)
-            && (Number(await read("mint","taskProgress",[req.buyer,BigInt(block.timestamp)/86400n]))&64)!==0;
-        } else {
-          effects=valid && Number(req.status)===4 && eq(e.fee,fee)
-            && req.tokenIds.every((id,i)=>!cards[i].locked && eq(cards[i].owner,req.buyer)
-              && Number(cards[i].traits.setTier)===source && BigInt(cards[i].revision)===BigInt(req.lockedRevisions[i])+1n
-              && has("nft","UpgradeCancelled",n=>eq(n.tokenId,id) && eq(n.lockKey,req.lockKeys[i]) && eq(n.revision,cards[i].revision)))
-            && refunded("upgrade",e.requestId,req.buyer,"celery",fee);
+                && has("nft","GameplayLockConsumed",n=>eq(n.tokenId,id) && eq(n.lockKey,req.lockKeys[i]) && eq(n.beneficiary,req.buyer) && eq(n.locker,ctx.addresses.upgrade));
+            }) && await settled("upgrade",e.requestId,"celery",fee,burn);
         }
         tierUpgradeSettlement={requestId:e.requestId,buyer:req.buyer,mainTokenId:req.tokenIds[0],materialIds:req.tokenIds.slice(1),
-          sourceTier:source,targetTier:target,successBps:p,fee,feeSource:4,
-          outcome:Number(req.status)===3?(req.succeeded?"upgraded":"failed-main-kept"):Number(req.status)===4?"refunded":"pending",
+          sourceTier:source,targetTier:target,successBps:p,fee,feeSource:3,
+          outcome:Number(req.status)===3?(req.succeeded?"upgraded":"failed-main-kept"):"pending",
           succeeded:rolled?req.succeeded:null,
           growthBps:Number(req.status)===3&&req.succeeded?battleGrowthSteps(req.seed,e.requestId,...growthBounds):[0,0,0],
           battleAfter:tokenBattleStats(main)};
@@ -6149,153 +5066,61 @@ export async function receipt(ctx, input) {
         };
       }
     }
-    if (key === "fusion" && ["requestMerge", "cancelMerge"].includes(fn)) {
-      const requested = fn === "requestMerge";
-      const e = find("fusion", requested ? "FusionRequested" : "FusionCancelled", (e) =>
-        requested ? eq(e.buyer, tx.from) && e.tokenIds.every((id, i) => eq(id, a[0][i])) : eq(e.requestId, a[0]));
+    if (key === "invites" && fn === "claimAllCredits") {
+      const claim = find("invites", "InviteCreditsClaimed", (e) => eq(e.inviter, tx.from));
+      effects = !!claim && BigInt(claim.quantity) > 0n && BigInt(claim.day) === BigInt(block.timestamp) / 86400n &&
+        has("tasks", "InviteDrawCreditsGranted", (e) => eq(e.player, tx.from) && eq(e.day, claim.day) && eq(e.quantity, claim.quantity));
+    }
+    if (key === "invites" && fn === "syncInvitee") {
+      const qualified = find("invites", "InviteQualified", (e) => eq(e.invitee, a[0]));
+      effects = !!qualified && await ctx.read("invites", "isQualified", [a[0]], ctx.addresses.invites, r.blockNumber);
+    }
+    if (key === "fusion" && fn === "requestMerge") {
+      const e = find("fusion", "FusionRequested", (e) =>
+        eq(e.buyer, tx.from) && e.tokenIds.every((id, i) => eq(id, a[0][i])));
       if (e) {
         const req = await ctx.read("fusion", "getRequest", [e.requestId], ctx.addresses.fusion, r.blockNumber);
         effects = req.tokenIds.length === 8 && new Set(req.tokenIds.map(String)).size === 8 &&
-          eq(req.buyer, e.buyer) && (requested ? [1, 2, 3].includes(Number(req.status)) : Number(req.status) === 4) &&
-          (!requested || (eq(req.estimate, e.estimate) && eq(req.buyer, tx.from))) &&
-          req.tokenIds.every((id, i) => requested
-            ? eq(id, a[0][i]) && BigInt(req.lockedRevisions[i]) === BigInt(a[1][i]) + 1n &&
-              has("nft", "FusionReserved", (n) => eq(n.tokenId, id) && eq(n.lockKey, req.lockKeys[i]) &&
-                eq(n.beneficiary, req.buyer) && eq(n.revision, req.lockedRevisions[i]))
-            : has("nft", "FusionCancelled", (n) => eq(n.tokenId, id) && eq(n.lockKey, req.lockKeys[i]) &&
-                BigInt(n.revision) === BigInt(req.lockedRevisions[i]) + 1n));
+          eq(req.buyer, e.buyer) && [1, 2, 3].includes(Number(req.status)) &&
+          eq(req.estimate, e.estimate) && eq(req.buyer, tx.from) &&
+          req.tokenIds.every((id, i) => eq(id, a[0][i]) && BigInt(req.lockedRevisions[i]) === BigInt(a[1][i]) + 1n &&
+            has("nft", "GameplayLockReserved", (n) => eq(n.tokenId, id) && eq(n.lockKey, req.lockKeys[i]) &&
+              eq(n.beneficiary, req.buyer) && eq(n.locker, ctx.addresses.fusion) && eq(n.data, 0) && eq(n.revision, req.lockedRevisions[i])));
       }
     }
     if (key === "fusion" && fn === "recycle") {
       const e = find("fusion", "Recycled", (e) => eq(e.account, tx.from) && eq(e.tokenId, a[0]));
       effects = !!e && BigInt(e.amount) <= BigInt(e.baseValue) &&
         BigInt(e.amount) >= BigInt(a[2]) && nftTransfer(a[0], tx.from, zeroAddress) &&
-        transfer("celery", zeroAddress, tx.from, e.amount) &&
-        !has("invites", "ReferralSettled");
+        transfer("celery", zeroAddress, tx.from, e.amount);
     }
-    const instantFusion = key === "fusion" && fn === "requestMerge" && ctx.instantRandomness;
-    if (key === "fusion" && (["merge", "finishMerge"].includes(fn) || instantFusion) && (!instantFusion || effects)) {
-      const requestEffects = instantFusion ? effects : true;
-      const random = fn === "finishMerge" || instantFusion;
-      const requestId = instantFusion ? find("fusion", "FusionRequested", (x) => eq(x.buyer, tx.from)).requestId : a[0];
-      const req = random ? await ctx.read("fusion", "getRequest", [requestId], ctx.addresses.fusion, r.blockNumber) : null;
-      const buyer = random ? req.buyer : tx.from;
-      const ids = random ? req.tokenIds : a[0];
-      const e = find(
-        "fusion",
-        "Merged",
-        (e) =>
-          eq(e.account, buyer) &&
-          e.tokenIds.length === 8 &&
-          e.tokenIds.every((id, i) => eq(id, ids[i])) &&
-          (fn === "finishMerge" || BigInt(e.amount) >= BigInt(a[2])),
-      );
-      const feeEvent = e && find("fusion", "FusionFeeCharged", (f) => eq(f.requestId, random ? requestId : 0));
+    if (key === "fusion" && fn === "finishMerge") {
+      const requestId = a[0];
+      const req = await ctx.read("fusion", "getRequest", [requestId], ctx.addresses.fusion, r.blockNumber);
+      const buyer = req.buyer, ids = req.tokenIds;
+      const e = find("fusion", "Merged", (x) => eq(x.account, buyer) && x.tokenIds.length === 8 &&
+        x.tokenIds.every((id, i) => eq(id, ids[i])));
+      const feeEvent = e && find("fusion", "FusionFeeCharged", (f) => eq(f.requestId, requestId));
       const fusionFee = feeEvent ? BigInt(feeEvent.fee) : 0n;
-      const fusionFeeBps = e && await ctx.read("fusion", random ? "requestFusionFeeBps" : "fusionFeeBps",
-        random ? [requestId] : [], ctx.addresses.fusion, r.blockNumber);
-      const fusionVersion = e && random ? await ctx.read("fusion", "requestFeePolicyVersion", [requestId], ctx.addresses.fusion, r.blockNumber) : undefined;
-      const fusionSplit = fusionFee > 0n ? await routed("fusion", random ? requestId : 0n, fusionFee, fusionVersion) : null;
-      const settlement =
-        e &&
-        find(
-          "invites",
-          "ReferralSettled",
-          (f) => eq(f.account, buyer) && BigInt(f.userOutput) === BigInt(e.amount) + fusionFee,
-        );
-      if (settlement) {
-        const f = settlement;
-        const referred = !eq(f.inviter, zeroAddress);
-        const rates = random
-          ? struct(await ctx.read("invites", "fusionReferralTerms", [requestId], ctx.addresses.invites, r.blockNumber), ["bonusBps", "shareBps", "dailyCapBps", "recorded"])
-          : await referralRates(ctx, r.blockNumber);
-        const gross = referred
-          ? (BigInt(f.base) * (10000n + BigInt(rates.bonusBps))) / 10000n
-          : BigInt(f.base);
-        const referral = referred
-          ? (gross * BigInt(rates.shareBps)) / 10000n
-          : 0n;
-        const [inviter, block] = await Promise.all([
-          ctx.read(
-            "invites",
-            "inviterOf",
-            [buyer],
-            ctx.addresses.invites,
-            r.blockNumber,
-          ),
-          ctx.client.getBlock({ blockNumber: r.blockNumber }),
-        ]);
-        effects =
-          requestEffects && eq(f.day, BigInt(block.timestamp) / 86400n) &&
-          (!random || rates.recorded === true) &&
-          eq(inviter, f.inviter) &&
-          !eq(inviter, buyer) &&
-          eq(f.gross, gross) &&
-          eq(f.referralAmount, referral) &&
-          eq(f.userOutput, gross - referral) &&
-          BigInt(f.paid) + BigInt(f.burned) === referral &&
+      const fusionFeeBps = e && await ctx.read("fusion", "requestFusionFeeBps", [requestId], ctx.addresses.fusion, r.blockNumber);
+      const fusionVersion = e && await ctx.read("fusion", "requestFeePolicyVersion", [requestId], ctx.addresses.fusion, r.blockNumber);
+      const fusionSplit = fusionFee > 0n ? await routed("fusion", requestId, fusionFee, fusionVersion) : null;
+      if (e) {
+        const gross = BigInt(e.amount) + fusionFee, spread = BigInt(req.spreadBps);
+        const factor = 10000n - spread + BigInt(req.seed) % (2n * spread + 1n);
+        effects = Number(req.status) === 3 && ids.length === 8 && new Set(ids.map(String)).size === 8 &&
           ids.every((id) => nftTransfer(id, buyer, zeroAddress)) &&
           transfer("celery", zeroAddress, buyer, e.amount) &&
-          fusionFee === BigInt(f.userOutput) * BigInt(fusionFeeBps) / 10000n &&
-          (fusionFee === 0n || (eq(feeEvent.grossOutput, f.userOutput) && fusionSplit.verified &&
+          fusionFee === gross * BigInt(fusionFeeBps) / 10000n &&
+          (fusionFee === 0n || (eq(feeEvent.grossOutput, gross) && fusionSplit.verified &&
             eq(feeEvent.wheelAmount, fusionSplit.wheelAmount) &&
-            transfer("celery", zeroAddress, ctx.addresses.fusion, fusionFee) &&
-            BigInt(e.amount) + fusionFee === BigInt(f.userOutput))) &&
-          (BigInt(f.paid) === 0n ||
-            transfer("celery", zeroAddress, f.inviter, f.paid)) &&
-          (BigInt(f.burned) === 0n ||
-            (transfer("celery", zeroAddress, ctx.addresses.fusion, f.burned) &&
-              transfer("celery", ctx.addresses.fusion, zeroAddress, f.burned)));
-        if (random) {
-          const spread = BigInt(req.spreadBps);
-          const factor = 10000n - spread + BigInt(req.seed) % (2n * spread + 1n);
-          effects = effects && Number(req.status) === 3 && ids.length === 8 && new Set(ids.map(String)).size === 8 &&
-            BigInt(f.base) === BigInt(req.estimate) * factor / 10000n &&
-            (!instantFusion || eq(req.seed, requestId)) &&
-            has("fusion", "FusionRandomSettled", (s) => eq(s.requestId, requestId) && eq(s.factorBps, factor) && eq(s.base, f.base)) &&
-            ids.every((id, i) => has("nft", "FusionConsumed", (n) => eq(n.tokenId, id) &&
-              eq(n.lockKey, req.lockKeys[i]) && eq(n.beneficiary, buyer)));
-        }
-        if (referred) {
-          const [ownBase, paidToday, burnedToday] = await Promise.all([
-            ctx.read(
-              "invites",
-              "dailyOwnOutput",
-              [f.inviter, f.day],
-              ctx.addresses.invites,
-              r.blockNumber,
-            ),
-            ctx.read(
-              "invites",
-              "dailyReferralPaid",
-              [f.inviter, f.day],
-              ctx.addresses.invites,
-              r.blockNumber,
-            ),
-            ctx.read(
-              "invites",
-              "dailyReferralBurned",
-              [f.inviter, f.day],
-              ctx.addresses.invites,
-              r.blockNumber,
-            ),
-          ]);
-          effects =
-            effects &&
-            // The inviter's base output only grows within a UTC day. Random requests
-            // saved their cap; for synchronous fusion the live cap might change later
-            // in this block, so only apply the uint16 upper bound in that case.
-            BigInt(f.paid) <= BigInt(ownBase) * (random ? BigInt(rates.dailyCapBps) : 65535n) / 10000n &&
-            BigInt(paidToday) >= BigInt(f.paid) &&
-            BigInt(burnedToday) >= BigInt(f.burned);
-        }
-        fusionSettlement = {
-          ...f,
-          userOutput: e.amount,
-          fee: fusionFee,
-          netSupplyIncrease: BigInt(f.userOutput) + BigInt(f.paid) - BigInt(fusionSplit?.burned ?? 0),
-          overflowIsFinal: true,
-        };
+            transfer("celery", zeroAddress, ctx.addresses.fusion, fusionFee))) &&
+          gross === BigInt(req.estimate) * factor / 10000n &&
+          has("fusion", "FusionRandomSettled", (x) => eq(x.requestId, requestId) && eq(x.factorBps, factor) && eq(x.base, gross)) &&
+          ids.every((id, i) => has("nft", "GameplayLockConsumed", (n) => eq(n.tokenId, id) &&
+            eq(n.lockKey, req.lockKeys[i]) && eq(n.beneficiary, buyer) && eq(n.locker, ctx.addresses.fusion)));
+        fusionSettlement = { base: gross, userOutput: e.amount, fee: fusionFee,
+          netSupplyIncrease: gross - BigInt(fusionSplit?.burned ?? 0) };
       }
     }
     if (key === "nft" && ["safeTransferFrom", "transferFrom"].includes(fn))
@@ -6346,12 +5171,13 @@ export async function receipt(ctx, input) {
             ? BigInt(tx.value) === BigInt(a[2]) && gatewayNativePayment(1, tx.from, a[0], a[2])
             : BigInt(tx.value) === 0n && gatewayCeleryPayment(ctx.addresses.market, tx.from, a[2]));
       if (fn === "acceptOffer" || fn === "cancelOffer") {
+        const sourceMarket = tx.to;
         const o = offer(
           await ctx.read(
             "market",
             "offers",
             [a[0]],
-            ctx.addresses.market,
+            sourceMarket,
             r.blockNumber,
           ),
         );
@@ -6364,10 +5190,10 @@ export async function receipt(ctx, input) {
           fn === "acceptOffer"
             ? has("market", "OfferAccepted", (e) => eq(e.offerId, a[0])) &&
               await sale(o.tokenId, o.buyer, o.asset, o.price, tx.from, true, order)
-            : has("market", "OfferCancelled", (e) => eq(e.offerId, a[0])) &&
-              (same(o.asset, zeroAddress) ? nativeDelivered(o.buyer, o.price) : transfer(
+            : has("market", "OfferCancelled", (e) => eq(e.offerId, a[0]), sourceMarket) &&
+              (same(o.asset, zeroAddress) ? nativeDelivered(o.buyer, o.price, events, sourceMarket) : transfer(
                 assetKey(ctx, o.asset),
-                ctx.addresses.market,
+                sourceMarket,
                 o.buyer,
                 o.price,
               ));
@@ -6398,7 +5224,7 @@ export async function receipt(ctx, input) {
       wheelResult = { operation: "queueSettlement", requested: a[1].length, completed: ids.length, settlements: results,
         ...(ids.length !== a[1].length ? { note: "The queue completed only a prefix; inspect the remaining requests before retrying." } : {}) };
     }
-    if (key === "settlementQueue" && fn === "triggerBatch" && Number(a[0]) === 0 && (ctx.queuedDraw || ctx.queuedRandomness)) {
+    if (key === "settlementQueue" && fn === "triggerBatch" && Number(a[0]) === 0) {
       const completed = events.filter((x) => x.contract === "settlementQueue" && x.eventName === "Completed" && Number(x.args.lane) === 0);
       const requested = Array.isArray(a[1]) ? a[1] : [];
       const positions = completed.map((x) => requested.findIndex((id) => eq(id, x.args.requestId)));
@@ -6418,14 +5244,14 @@ export async function receipt(ctx, input) {
         let start = end - 1;
         while (start >= 0 && !(events[start].contract === "settlementQueue" && events[start].eventName === "Completed")) start--;
         const segment = events.slice(start + 1, end);
-        if (ctx.queuedDraw && eq(job.args.consumer, ctx.addresses.mint)) {
+        if (eq(job.args.consumer, ctx.addresses.mint)) {
           try {
             const req = await ctx.read("mint", "getRequest", [id], ctx.addresses.mint, r.blockNumber);
             const claimed = segment.filter((x) => x.contract === "mint" && x.eventName === "MintClaimed" && eq(x.args.requestId, id));
             const minted = segment.filter((x) => x.contract === "mint" && x.eventName === "Minted" && eq(x.args.requestId, id));
             const distinctTokens = minted.every((x) => !seenTokens.has(String(x.args.tokenId))) && claimAssets(minted.map((x) => x.args.tokenId));
             for (const x of minted) seenTokens.add(String(x.args.tokenId));
-            const good = Number(req.status) === 3 && BigInt(req.seed) > 0n && BigInt(req.celeryFee) === 0n &&
+            const good = Number(req.status) === 3 && BigInt(req.seed) > 0n &&
               claimed.length === 1 && eq(claimed[0].args.buyer, req.buyer) && eq(claimed[0].args.quantity, req.quantity) &&
               minted.length === Number(req.quantity) && distinctTokens && new Set(minted.map((x) => String(x.args.tokenId))).size === minted.length &&
               minted.every((x) => eq(x.args.buyer, req.buyer) && segment.some((t) => t.contract === "nft" && t.eventName === "Transfer" &&
@@ -6435,7 +5261,7 @@ export async function receipt(ctx, input) {
           } catch (e) {
             results.push({ kind: "draw", requestId: id, verified: false, reason: queueFailureReason(e) });
           }
-        } else if (ctx.queuedRandomness && eq(job.args.consumer, ctx.addresses.reforge)) {
+        } else if (eq(job.args.consumer, ctx.addresses.reforge)) {
           try {
             const req = await ctx.read("reforge", "getRequest", [id], ctx.addresses.reforge, r.blockNumber);
             const distinct = !seenReforges.has(String(req.tokenId));
@@ -6445,7 +5271,7 @@ export async function receipt(ctx, input) {
           } catch (e) {
             results.push({ kind: "reforge", requestId: id, verified: false, reason: queueFailureReason(e) });
           }
-        } else if (ctx.queuedRandomness && (eq(job.args.consumer, ctx.addresses.fusion) || eq(job.args.consumer, ctx.addresses.upgrade))) {
+        } else if (eq(job.args.consumer, ctx.addresses.fusion) || eq(job.args.consumer, ctx.addresses.upgrade)) {
           try {
             results.push(await verifyQueuedGame(job, segment, claimAssets));
           } catch (e) {
@@ -6461,7 +5287,7 @@ export async function receipt(ctx, input) {
       queueSettlement = { operation: "queueSettlement", requested: requested.length, completed: completed.length, settlements: results,
         ...(!effects ? { note: "The batch is not fully verified. Inspect each request and its historical evidence; do not assume missing jobs succeeded." } : {}) };
       const draws = results.filter((x) => x.kind === "draw");
-      if (ctx.queuedDraw && (draws.length > 0 || completed.length === 0)) {
+      if (draws.length > 0 || completed.length === 0) {
         drawSettlement = { operation: "queueSettlement", requested: requested.length, completed: completed.length, settlements: draws,
           ...(draws.length !== completed.length || completed.length !== requested.length ? { note: "Only the listed draw settlements were checked; see queueSettlement for the batch." } : {}) };
       }
@@ -6482,15 +5308,15 @@ export async function receipt(ctx, input) {
         );
       nativeClaim = { payer: tx.from, to: a[0], amountWei: before, claimableAfterWei: after };
     }
-    if (key === "feeRouter" && fn === "claimNative") {
+    if (key === "gateway" && fn === "claimNative") {
       const [before, after] = await Promise.all([r.blockNumber - 1n, r.blockNumber].map((at) =>
-        ctx.read("feeRouter", "nativeClaimable", [tx.from], ctx.addresses.feeRouter, at)));
-      effects = BigInt(before) > 0n && BigInt(after) === 0n && has("feeRouter", "NativeClaimed", (e) =>
+        ctx.read("gateway", "nativeClaimable", [tx.from], ctx.addresses.gateway, at)));
+      effects = BigInt(before) > 0n && BigInt(after) === 0n && has("gateway", "NativeClaimed", (e) =>
         eq(e.recipient, tx.from) && eq(e.to, a[0]) && eq(e.amount, before));
-      routerNativeClaim = { recipient: tx.from, to: a[0], amountWei: before, claimableAfterWei: after,
-        note: "Block-level balance checks may mark a valid claim unverified if this recipient's Router balance changed elsewhere in the same block." };
+      gatewayNativeClaim = { recipient: tx.from, to: a[0], amountWei: before, claimableAfterWei: after,
+        note: "Block-level balance checks may mark a valid claim unverified if this recipient's Gateway balance changed elsewhere in the same block." };
     }
-    if (key === "wheel" && ["spin", "spinBatch", "finishSpin", "cancelSpin", "retryDrawReward"].includes(fn)) {
+    if (key === "wheel" && ["spin", "spinBatch", "finishSpin", "retryDrawReward"].includes(fn)) {
       const wheel = ctx.addresses.wheel;
       const readW = (name, args = []) => ctx.read("wheel", name, args, wheel, r.blockNumber);
       if (fn === "spin") {
@@ -6576,133 +5402,16 @@ export async function receipt(ctx, input) {
           ? !info.pending && info.delivered && eq(info.creditedDay, delivered.day) && (delivered.credited === false || granted)
           : !!deferred && (info.pending || info.delivered));
         wheelResult = { operation: "retryDrawReward", requestId: a[0], buyer: req.buyer, ...info, deliverySucceeded: !!delivered };
-      } else {
-        const e = find("wheel", "SpinCancelled", (e) => eq(e.requestId, a[0]));
-        if (e) {
-          const req = await readW("getRequest", [a[0]]);
-          effects =
-            Number(req.status) === 4 &&
-            eq(req.buyer, e.buyer) &&
-            eq(req.stake, e.stake) &&
-            transfer("celery", wheel, e.buyer, e.stake);
-          wheelResult = { operation: "cancelSpin", requestId: a[0], buyer: e.buyer, refunded: e.stake };
-        }
       }
     }
-    if (key === "treasury" && fn === "withdraw")
+    if (key === "vault" && fn === "withdraw")
       effects =
         has(
-          "treasury",
+          "vault",
           "Withdrawn",
           (e) =>
             eq(e.asset, a[0]) && eq(e.recipient, a[1]) && eq(e.amount, a[2]),
-        ) && transfer(assetKey(ctx, a[0]), ctx.addresses.treasury, a[1], a[2]);
-    if (key === "factory" && fn === "createPoolAndAdd") {
-      const e = find(
-        "factory",
-        "PoolCreated",
-        (e) => eq(e.provider, tx.from) && eq(e.lpFeeBps, a[0]),
-      );
-      effects =
-        e &&
-        has(
-          "pool",
-          "LiquidityAdded",
-          (l) =>
-            eq(l.provider, tx.from) &&
-            eq(l.celeryAmount, a[1]) &&
-            eq(l.usdtAmount, a[2]) &&
-            BigInt(l.shares) >= BigInt(a[3]) &&
-            has(
-              "pool",
-              "Transfer",
-              (t) =>
-                eq(t.from, zeroAddress) &&
-                eq(t.to, tx.from) &&
-                eq(t.value, l.shares),
-              e.pool,
-            ),
-          e.pool,
-        ) &&
-        transfer("celery", tx.from, e.pool, a[1]) &&
-        transfer("usdt", tx.from, e.pool, a[2]);
-    }
-    if (key === "pool") {
-      if (fn === "addLiquidity")
-        effects = has(
-          "pool",
-          "LiquidityAdded",
-          (e) =>
-            eq(e.provider, tx.from) &&
-            BigInt(e.celeryAmount) <= BigInt(a[0]) &&
-            BigInt(e.usdtAmount) <= BigInt(a[1]) &&
-            BigInt(e.celeryAmount) >= BigInt(a[2]) &&
-            BigInt(e.usdtAmount) >= BigInt(a[3]) &&
-            BigInt(e.shares) >= BigInt(a[4]) &&
-            transfer("celery", tx.from, tx.to, e.celeryAmount) &&
-            transfer("usdt", tx.from, tx.to, e.usdtAmount) &&
-            has(
-              "pool",
-              "Transfer",
-              (t) =>
-                eq(t.from, zeroAddress) &&
-                eq(t.to, tx.from) &&
-                eq(t.value, e.shares),
-              tx.to,
-            ),
-          tx.to,
-        );
-      if (fn === "removeLiquidity")
-        effects = has(
-          "pool",
-          "LiquidityRemoved",
-          (e) =>
-            eq(e.provider, tx.from) &&
-            eq(e.shares, a[0]) &&
-            BigInt(e.celeryAmount) >= BigInt(a[1]) &&
-            BigInt(e.usdtAmount) >= BigInt(a[2]) &&
-            transfer("celery", tx.to, tx.from, e.celeryAmount) &&
-            transfer("usdt", tx.to, tx.from, e.usdtAmount) &&
-            has(
-              "pool",
-              "Transfer",
-              (t) =>
-                eq(t.from, tx.from) &&
-                eq(t.to, zeroAddress) &&
-                eq(t.value, e.shares),
-              tx.to,
-            ),
-          tx.to,
-        );
-      if (fn === "swapExactIn")
-        effects = has(
-          "pool",
-          "Swap",
-          (e) =>
-            eq(e.trader, tx.from) &&
-            eq(e.tokenIn, a[0]) &&
-            eq(e.gross, a[1]) &&
-            BigInt(e.out) >= BigInt(a[2]) &&
-            BigInt(e.protocolFee) + BigInt(e.lpFee) < BigInt(e.gross) &&
-            transfer(assetKey(ctx, a[0]), tx.from, tx.to, e.gross) &&
-            transfer(
-              assetKey(ctx, a[0]) === "celery" ? "usdt" : "celery",
-              tx.to,
-              tx.from,
-              e.out,
-            ) &&
-            has(
-              "treasury",
-              "FeeCollected",
-              (f) =>
-                eq(f.collector, tx.to) &&
-                eq(f.asset, a[0]) &&
-                eq(f.protocol, e.protocolFee) &&
-                eq(f.lp, e.lpFee),
-            ),
-          tx.to,
-        );
-    }
+        ) && (same(a[0], zeroAddress) || transfer(assetKey(ctx, a[0]), ctx.addresses.vault, a[1], a[2]));
   }
   } catch (e) {
     if (!historicalStateUnavailable(e)) throw e;
@@ -6739,6 +5448,9 @@ export async function receipt(ctx, input) {
   const taskClaim = key === "mint" && fn === "claimTask" ? await describeTaskClaim(Number(a[0])) : undefined;
   const taskClaims = key === "mint" && fn === "claimTasks" && Array.isArray(a[1])
     ? await Promise.all(a[1].map((id) => describeTaskClaim(Number(id)))) : undefined;
+  const taskProgressFailures = events.filter((e) => e.eventName === "TaskProgressFailed"
+    && ["mint", "reforge", "upgrade", "fusion", "market", "wheel"].includes(e.contract))
+    .map((e) => ({ contract: e.contract, player: e.args.player, task: Number(e.args.task), logIndex: e.logIndex }));
   return {
     ...env(ctx),
     hash: input.hash,
@@ -6757,7 +5469,6 @@ export async function receipt(ctx, input) {
     checks,
     events,
     ...(inviteRegistration ? { inviteRegistration } : {}),
-    ...(packSettlement ? { packSettlement } : {}),
     ...(drawSettlement ? { drawSettlement } : {}),
     ...(queueSettlement ? { queueSettlement } : {}),
     ...(fusionSettlement ? { fusionSettlement } : {}),
@@ -6768,9 +5479,10 @@ export async function receipt(ctx, input) {
     ...(feeDistributions.length ? { feeDistributions } : {}),
     ...(nativeFeeDistributions.length ? { nativeFeeDistributions } : {}),
     ...(nativeClaim ? { nativeClaim } : {}),
-    ...(routerNativeClaim ? { routerNativeClaim } : {}),
+    ...(gatewayNativeClaim ? { gatewayNativeClaim } : {}),
     ...(taskClaim ? { taskClaim } : {}),
     ...(taskClaims ? { taskClaims } : {}),
+    ...(taskProgressFailures.length ? { taskProgressFailures } : {}),
     gasUsed: r.gasUsed,
     next: historicalStateProblem ? historicalStateProblem.next : verified
       ? "Read a fresh inspect snapshot; receipt inclusion is not irreversible finality"
@@ -6969,11 +5681,10 @@ async function analyze(ctx, account, { maxTokens = 100 } = {}) {
   cfg.positiveAbsoluteAffixBps = BigInt(positiveAbsoluteAffixBps);
   const inventory = await loadInventory(ctx, account, maxTokens);
   const usable = inventory.tokens.filter((t) => t.usable);
-  const sameQuality = ctx.fusionSameQuality;
-  const groupKeys = sameQuality ? [0, 1, 2, 3, 4] : ["any"];
+  const groupKeys = [0, 1, 2, 3, 4];
   const groups = [];
   for (const key of groupKeys) {
-    const members = usable.filter((t) => key === "any" || t.quality === key);
+    const members = usable.filter((t) => t.quality === key);
     if (!members.length) continue;
     const perPosition = Array.from({ length: 8 }, (_, p) => members.filter((t) => t.position === p));
     const have = perPosition.flatMap((l, p) => (l.length ? [p] : []));
@@ -6982,14 +5693,14 @@ async function analyze(ctx, account, { maxTokens = 100 } = {}) {
     if (group.complete) group.best = bestSetOf(cfg, perPosition);
     groups.push(group);
   }
-  // Upgrade and set-gap views always use real quality tiers, whatever the fusion rule is.
+  // Upgrade and set-gap views use the same quality tiers as fusion.
   const byQuality = [0, 1, 2, 3, 4].map((quality) => {
     const members = usable.filter((t) => t.quality === quality);
     const perPosition = Array.from({ length: 8 }, (_, p) => members.filter((t) => t.position === p));
     return { quality, members, perPosition, missing: [0, 1, 2, 3, 4, 5, 6, 7].filter((p) => !perPosition[p].length) };
   });
   groups.sort((a, b) =>
-    a.complete !== b.complete ? (a.complete ? -1 : 1) : a.missing.length - b.missing.length || (b.key === "any" ? 0 : b.key - a.key),
+    a.complete !== b.complete ? (a.complete ? -1 : 1) : a.missing.length - b.missing.length || b.key - a.key,
   );
   return { cfg, maxReforges, inventory, usable, groups, byQuality, evProblem: evUnavailable(cfg) };
 }
@@ -6998,7 +5709,7 @@ async function confirmSet(ctx, group) {
   const ids = ordered.map((t) => t.tokenId);
   const set = {
     quality: group.key,
-    qualityName: group.key === "any" ? "any" : QUALITY_NAMES[group.key],
+    qualityName: QUALITY_NAMES[group.key],
     tokenIds: ids.map(String),
     positions: ordered.map((t) => t.position),
     tokens: ordered.map((t) => tokenView(ctx, t)),
@@ -7009,22 +5720,17 @@ async function confirmSet(ctx, group) {
     const q = mergeDetails(await ctx.read("fusion", "previewMergeDetails", [ids]));
     set.onChain = {
       baseOutput: money(ctx, "celery", q.base),
-      grossOutput: money(ctx, "celery", q.gross),
+      grossOutput: money(ctx, "celery", q.base),
       userOutput: money(ctx, "celery", q.userOutput),
-      inviterPaid: money(ctx, "celery", q.paid),
-      overflowBurned: money(ctx, "celery", q.burned),
       setCounts: [...q.counts].map(Number),
       setBonusesBps: [...q.bonuses].map(Number),
     };
     set.modelMatchesOnChainBase = BigInt(q.base) === group.best.total;
-    set.merge = { operation: ctx.fusionRandom ? "requestMerge" : "merge", tokenIds: set.tokenIds, minOutUnits: String(q.userOutput) };
-    if (ctx.fusionRandom) {
-      const range = await ctx.read("fusion", "previewMergeRange", [ids]);
-      set.onChain.estimatedOutput = money(ctx, "celery", range[0]);
-      set.onChain.minimumOutput = money(ctx, "celery", range[1]);
-      set.onChain.maximumOutput = money(ctx, "celery", range[2]);
-      set.merge.minOutUnits = String(range[1]);
-    }
+    const range = await ctx.read("fusion", "previewMergeRange", [ids]);
+    set.onChain.estimatedOutput = money(ctx, "celery", range[0]);
+    set.onChain.minimumOutput = money(ctx, "celery", range[1]);
+    set.onChain.maximumOutput = money(ctx, "celery", range[2]);
+    set.merge = { operation: "requestMerge", tokenIds: set.tokenIds, minOutUnits: String(range[1]) };
   } catch (e) {
     set.onChainUnavailable = errorInfo(e, "PREVIEW_FAILED");
   }
@@ -7198,14 +5904,12 @@ export async function advise(ctx, input) {
       lockedOrPending: a.inventory.tokens.length - a.usable.length,
     },
     fusion: {
-      rule: ctx.fusionSameQuality
-        ? "Eight cards of one quality covering all eight positions; rounds and set labels may differ"
-        : "Legacy deployment: eight cards covering all eight positions",
-      mode: ctx.fusionRandom ? "random-request" : "synchronous",
+      rule: "Eight cards of one quality covering all eight positions; rounds and set labels may differ",
+      mode: "random-request",
       completeSets: sets,
       groups: a.groups.map((g) => ({
         quality: g.key,
-        qualityName: g.key === "any" ? "any" : QUALITY_NAMES[g.key],
+        qualityName: QUALITY_NAMES[g.key],
         usableTokens: g.members.length,
         positionsHave: g.have,
         positionsMissing: g.missing,
@@ -7244,16 +5948,8 @@ export async function advise(ctx, input) {
   return result;
 }
 const commandFor = (input) => `node agent.mjs prepare '${JSON.stringify(input)}'`;
-const REQUEST_EXITS = {
-  mint: { ready: "claimMint", refund: "refundMint" },
-  reforge: { ready: "finishReforge", refund: "refundReforge" },
-  upgrade: { ready: "finishUpgrade", refund: "refundUpgrade" },
-  tierUpgrade: { ready: "finishTierUpgrade", refund: "refundTierUpgrade" },
-  fusion: { ready: "finishMerge", refund: "cancelMerge" },
-  wheel: { ready: "finishSpin", refund: "cancelSpin" },
-};
 async function pendingExits(ctx, input) {
-  const kinds = [...(ctx.storedPacks ? [] : ["mint"]), "reforge", "upgrade", "tierUpgrade", ...(ctx.fusionRandom ? ["fusion"] : []), ...(ctx.wheel ? ["wheel"] : [])];
+  const kinds = ["mint", "reforge", "upgrade", "tierUpgrade", "fusion", ...(ctx.wheel ? ["wheel"] : [])];
   const ready = [],
     refunds = [],
     waiting = [],
@@ -7265,8 +5961,6 @@ async function pendingExits(ctx, input) {
     const explicit = (input[`${kind}RequestIds`] || []).map(BigInt);
     const ids = [...new Set([...found.ids, ...explicit].map(String))].map(BigInt).sort(sortBig);
     const module=kind === "tierUpgrade" ? "upgrade" : kind;
-    const queued = ctx.queuedRandomness || (ctx.queuedDraw && kind === "mint");
-    const delay = queued ? 0n : BigInt(await ctx.read(module, "REFUND_DELAY"));
     for (const id of ids) {
       const r = await ctx.read(module, kind === "tierUpgrade" ? "getTierRequest" : "getRequest", [id]);
       const status = Number(r.status);
@@ -7276,10 +5970,7 @@ async function pendingExits(ctx, input) {
         continue;
       }
       const row = { kind, requestId: String(id), status };
-      if (queued) waiting.push({ ...row, state: "waiting-for-automatic-settlement" });
-      else if (status === 2) ready.push({ ...row, operation: REQUEST_EXITS[kind].ready });
-      else if (ctx.timestamp >= BigInt(r.createdAt) + delay) refunds.push({ ...row, operation: REQUEST_EXITS[kind].refund });
-      else waiting.push({ ...row, state: "waiting-for-randomness", refundableAt: BigInt(r.createdAt) + delay });
+      waiting.push({ ...row, state: "waiting-for-automatic-settlement", blockProgress: await queueBlockProgress(ctx, id) });
     }
   }
   return { ready, refunds, waiting, foreign, discovery };
@@ -7414,8 +6105,10 @@ export async function plan(ctx, input) {
   const left = { native: requested.maxNativeWei, celery: requested.maxCeleryUnits };
   const actions = [],
     skipped = [];
-  const base = { baseUrl: ctx.baseUrl, from: ctx.from };
-  const isAgent = await ctx.read("gate", "isEligible", [ctx.from]).catch(() => null);
+  const base = { ...(ctx.baseUrl ? { baseUrl: ctx.baseUrl } : {}), from: ctx.from };
+  const [isAgent, isArenaAgent] = await Promise.all([
+    agentEligibility(ctx), ctx.arena ? agentEligibility(ctx, "arena") : Promise.resolve(false),
+  ]);
   // Every candidate is dry-run through `prepare` on the same snapshot; only simulated-passable actions are recommended.
   const propose = async (kind, operation, fields, reason, cost = {}) => {
     const native = BigInt(cost.native ?? 0),
@@ -7423,7 +6116,7 @@ export async function plan(ctx, input) {
     const skip = (code, why, extra = {}) => skipped.push({ operation, kind, code, reason: why, ...extra });
     if (native > left.native) return skip("BUDGET_NATIVE", "Worst-case native cost exceeds the remaining budget", { nativeWeiNeeded: native, nativeWeiLeft: left.native });
     if (celery > left.celery) return skip("BUDGET_CELERY", "CELERY cost exceeds the remaining budget", { celeryUnitsNeeded: celery, celeryUnitsLeft: left.celery });
-    if (GATED.has(operation) && !isAgent) return skip("INELIGIBLE_AGENT", "The deployment gate rejects this account for new business actions");
+    if (GATED.has(operation) && !isArenaAgent) return skip("INELIGIBLE_AGENT", "The Arena identity adapter rejects this account for new matches");
     const prepareInput = { ...base, operation, ...fields };
     let prepared;
     try {
@@ -7469,14 +6162,14 @@ export async function plan(ctx, input) {
       await propose("claim", "claimNative", {}, "Deferred BNB is at least twice the claim gas cost: collect it in one call");
     else skipped.push({ operation: "claimNative", kind: "claim", code: "NOT_WORTH_CLAIMING", reason: claim.warning, claimableWei: claimable, thresholdWei: claim.thresholdWei });
   }
-  const routerClaimable = BigInt(await ctx.read("feeRouter", "nativeClaimable", [ctx.from]));
-  let routerClaim = null;
-  if (routerClaimable > 0n) {
-    routerClaim = await claimInfo(ctx, ctx.from, ctx.from, routerClaimable, "feeRouter");
-    if (routerClaim.worthClaiming === true)
-      await propose("claim", "claimRouterNative", {}, "Allocated Router BNB is at least twice the estimated claim gas cost");
-    else skipped.push({ operation: "claimRouterNative", kind: "claim", code: "NOT_WORTH_CLAIMING", reason: routerClaim.warning,
-      claimableWei: routerClaimable, thresholdWei: routerClaim.thresholdWei });
+  const gatewayClaimable = BigInt(await ctx.read("gateway", "nativeClaimable", [ctx.from]));
+  let gatewayClaim = null;
+  if (gatewayClaimable > 0n) {
+    gatewayClaim = await claimInfo(ctx, ctx.from, ctx.from, gatewayClaimable, "gateway");
+    if (gatewayClaim.worthClaiming === true)
+      await propose("claim", "claimGatewayNative", {}, "Allocated Gateway BNB is at least twice the estimated claim gas cost");
+    else skipped.push({ operation: "claimGatewayNative", kind: "claim", code: "NOT_WORTH_CLAIMING", reason: gatewayClaim.warning,
+      claimableWei: gatewayClaimable, thresholdWei: gatewayClaim.thresholdWei });
   }
   const state = await ctx.read("mint", "dayState", [ctx.from, day]);
   const tasks = await taskEligibility(ctx, day, state);
@@ -7512,11 +6205,11 @@ export async function plan(ctx, input) {
     if (fusionSet.merge)
       await propose("fusion", fusionSet.merge.operation, { tokenIds: fusionSet.merge.tokenIds, minOutUnits: fusionSet.merge.minOutUnits },
         `A complete same-quality set exists (${fusionSet.qualityName}, estimated user output ${fusionSet.onChain.userOutput.formatted} CELERY): free to request, burns the eight cards`);
-    else skipped.push({ operation: "merge", kind: "fusion", code: fusionSet.onChainUnavailable?.code ?? "PREVIEW_FAILED", reason: fusionSet.onChainUnavailable?.message ?? "Fusion preview unavailable" });
+    else skipped.push({ operation: "requestMerge", kind: "fusion", code: fusionSet.onChainUnavailable?.code ?? "PREVIEW_FAILED", reason: fusionSet.onChainUnavailable?.message ?? "Fusion preview unavailable" });
   }
   // Task slots and extra credits from purchases or Wheel rewards are shared across packs; every draw pays BNB.
   const round = await pickRound(ctx, input.roundId);
-  if (!round) skipped.push({ operation: "requestMintPayment", kind: "draw", code: "ROUND_UNAVAILABLE", reason: "No active round with supply and wallet quota left" });
+  if (!round) skipped.push({ operation: "requestMint", kind: "draw", code: "ROUND_UNAVAILABLE", reason: "No active round with supply and wallet quota left" });
   else {
     const [allowance, extraAllowance, extraState] = await Promise.all([
       ctx.read("mint", "allowance", [ctx.from, day]),
@@ -7527,24 +6220,24 @@ export async function plan(ctx, input) {
     const dailyLeft = sharedDrawQuota(allowance, extraAllowance, state.occupiedMask, extra.occupied).remaining;
     const credits = ctx.tasks ? await ctx.read("tasks", "drawCredits", [ctx.from, day]) : [0n, 0n];
     const maxOrdinary = Math.min(Math.min(round.walletLeft, dailyLeft) + Number(credits[1]), round.supplyLeft, 8);
-    if (maxOrdinary < 1) skipped.push({ operation: "requestMintPayment", kind: "draw", code: "NO_DRAW_SLOTS", reason: "No task slots or extra credits available; claim tasks, buy credits or earn Wheel rewards", dailyLeft });
+    if (maxOrdinary < 1) skipped.push({ operation: "requestMint", kind: "draw", code: "NO_DRAW_SLOTS", reason: "No task slots or extra credits available; claim tasks, buy credits or earn Wheel rewards", dailyLeft });
     else {
       let chosen = null;
       for (let q = maxOrdinary; q >= 1 && !chosen; q--) {
         try {
-          const quote = paymentQuote(await ctx.read("mint", "quoteMintPayment", [ctx.from, round.id, q, 0]));
-          const worst = (BigInt(quote.bnbFee) * 102n) / 100n;
-          if (worst <= left.native) chosen = { q, worst, fee: BigInt(quote.bnbFee) };
+          const quote = mintQuote(await ctx.read("mint", "quoteMint", [ctx.from, round.id, q]));
+          const worst = (BigInt(quote.fee) * 102n) / 100n;
+          if (worst <= left.native) chosen = { q, worst, fee: BigInt(quote.fee) };
         } catch (e) {
-          skipped.push({ operation: "requestMintPayment", kind: "draw", code: errorInfo(e).code, reason: errorInfo(e).message });
+          skipped.push({ operation: "requestMint", kind: "draw", code: errorInfo(e).code, reason: errorInfo(e).message });
           break;
         }
       }
       if (chosen) {
-        await propose("draw", "requestMintPayment", { roundId: String(round.id), quantity: chosen.q, mode: 0 },
+        await propose("draw", "requestMint", { roundId: String(round.id), quantity: chosen.q },
           `${chosen.q} ordinary draw(s) paid in BNB (quote ${formatUnits(chosen.fee, 18)} BNB, worst case ${formatUnits(chosen.worst, 18)}); admission work is solved by prepare`, { native: chosen.worst });
       } else if (!skipped.some((s) => s.kind === "draw"))
-        skipped.push({ operation: "requestMintPayment", kind: "draw", code: "BUDGET_NATIVE", reason: "Even one ordinary draw exceeds the remaining native budget", nativeWeiLeft: left.native });
+        skipped.push({ operation: "requestMint", kind: "draw", code: "BUDGET_NATIVE", reason: "Even one ordinary draw exceeds the remaining native budget", nativeWeiLeft: left.native });
     }
   }
   // Upgrade only when it completes a higher-quality set; reforge only with positive expected value.
@@ -7583,10 +6276,9 @@ export async function plan(ctx, input) {
     waiting: [...exits.waiting, ...(arenaExits?.waiting ?? [])],
     foreignRequests: exits.foreign,
     claimableNative: claimable === 0n ? { wei: 0n } : { wei: claimable, worthClaiming: claim.worthClaiming, thresholdWei: claim.thresholdWei },
-    claimableRouterNative: routerClaimable === 0n ? { wei: 0n } : { wei: routerClaimable, worthClaiming: routerClaim.worthClaiming, thresholdWei: routerClaim.thresholdWei },
+    claimableGatewayNative: gatewayClaimable === 0n ? { wei: 0n } : { wei: gatewayClaimable, worthClaiming: gatewayClaim.worthClaiming, thresholdWei: gatewayClaim.thresholdWei },
     fusion: fusionSet ? { qualityName: fusionSet.qualityName, tokenIds: fusionSet.tokenIds } : null,
     requestDiscovery: exits.discovery,
-    ...(ctx.storedPacks ? { packs: await packInventory(ctx), packsRequireExplicitOpen: !ctx.queuedRandomness, packsAutomaticSettlement: ctx.queuedRandomness } : {}),
     arenaDiscovery: arenaExits ? { status: arenaExits.status, fromBlock: arenaExits.fromBlock, errors: arenaExits.errors } : null,
     notes: [
       "Planning is read-only and bound to one block; every action was dry-run through prepare on that snapshot.",
@@ -7599,16 +6291,8 @@ export async function plan(ctx, input) {
 
 // Operations whose result must be finished by a second transaction that needs an id only the first receipt reveals.
 const FOLLOW_UPS = {
-  requestReforgeGenes: ["finishReforge", "ReforgeRequested requestId"],
-  requestUnifiedReforge: ["finishReforge", "ReforgeRequested requestId"],
   acceptChallenge: ["settleMatch", "MatchRequested id (not requestId)"],
   proposeSeasonRoot: ["finalizeSeason", "SeasonRootProposed s + t"],
-  requestUpgrade: ["finishUpgrade", "UpgradeRequested requestId"],
-  requestTierUpgrade: ["finishTierUpgrade", "TierUpgradeRequested requestId"],
-  requestReforge: ["finishReforge", "ReforgeRequested requestId"],
-  requestReforgeMode: ["finishReforge", "ReforgeRequested requestId"],
-  requestMerge: ["finishMerge", "FusionRequested requestId"],
-  spin: ["finishSpin", "SpinRequested requestId"],
 };
 const QUEUE_MAX_STEPS = 12;
 // `queue` = `plan` on the same snapshot, expanded into an ordered to-do list. Read-only: it never signs, loops or pre-authorizes.
@@ -7627,9 +6311,9 @@ export async function queue(ctx, input) {
   const free = { nativeWei: 0n, celeryUnits: 0n };
   for (const a of p.actions) {
     const room = (n) => steps.length + n <= limit;
-    const followUp = ((ctx.storedPacks || ctx.queuedDraw) && DRAW_OPERATIONS.has(a.operation)) || ((ctx.instantRandomness || ctx.queuedRandomness) && INSTANT_RANDOM_OPERATIONS.has(a.operation))
+    const followUp = QUEUED_OPERATIONS.has(a.operation)
       ? null
-      : FOLLOW_UPS[a.operation] ?? (a.kind === "draw" && (a.input.mode === 2 || Number(a.input.quantity) >= 7) ? ["claimMint", "MintRequested requestId"] : null);
+      : FOLLOW_UPS[a.operation] ?? null;
     if (!room(1)) {
       skipped.push({ operation: a.operation, kind: a.kind, code: "MAX_STEPS", reason: `maxSteps (${limit}) reached; replan after finishing the queued steps`, input: a.input });
       continue;
@@ -7698,11 +6382,12 @@ export const HELP = {
   schemaVersion: 4,
   mechanicsVersion: 4,
   defaultBaseUrl: DEFAULT_BASE_URL,
+  directRPC: "Set CELERY_AGENT_DEPLOYMENT_FILE, CELERY_AGENT_ABI_FILE and CELERY_AGENT_RPC_URL to use a reviewed deployment snapshot and ABI without the site. Chain state is read from the RPC.",
   publicABI: "/agent/abis.json",
   deployment: "/deployment.json",
   output:
     "One JSON result; ok means command completion, not transaction success. Receipt success requires verified=true.",
-  feeRouting: "Celery Gateway receives gameplay CEL from the payer and routes funds; purchased draw credits are split directly. BNB draw and market principal passes through Gateway to Treasury escrow or Market; fees follow saved native policies. The wheel's own fee share stays in its pool; Router recipient balances are separate from Treasury refunds.",
+  feeRouting: "Celery Gateway receives gameplay CEL and BNB. User liabilities remain in GameTreasury escrow or Market; each settled protocol share moves into the separately owned TreasuryVault. The wheel's own fee share stays in its pool; Gateway recipient claims remain separate from user refunds.",
   wheelDrawRewards: "For a qualifying wheel result, nominal CEL becomes a chance of extra draws using the saved policy. Extra draws expire at 00:00 UTC on the credited day and still cost BNB. A deferred grant can be retried.",
   commands: {
     inspect: {
@@ -7720,16 +6405,11 @@ export const HELP = {
         "fusionRequestIds",
         "wheelRequestIds",
         "offerIds",
+        "marketAddress",
         "cursor",
-        "packCursor",
-        "packLimit",
         "limit",
         "scope",
-        "pools",
-        "poolActivity",
-        "poolCursor",
-        "referralBaseUnits",
-        "matchIds",
+                "matchIds",
       ],
     },
     plan: {
@@ -7778,7 +6458,7 @@ export const HELP = {
     },
     work: {
       required: ["from", "roundId", "quantity"],
-      optional: ["baseUrl", "startNonce", "maxIterations", "mode"],
+      optional: ["baseUrl", "startNonce", "maxIterations"],
     },
     prepare: {
       required: ["from", "operation"],
@@ -7800,32 +6480,31 @@ export const HELP = {
     "Arena requires a separate user-authorized NFT lock-only permission. It grants no transfer permission; revocation does not prevent an existing lock from being released. Anyone can release an external lock after 14 days.",
     "prepare pins expectedTier, expectedRevisions and maxFeeUnits. A changed tier/revision requires inspection and a fresh authorization; queue never increases the budget silently",
     "Four season trees bind chain, season contract, seasonId, tier, index, player and XP. Missing tree data is DA_UNAVAILABLE; a correct local root cannot prove an arbitrary unpublished malicious root",
-    "Genes reforge gmask0/1/2: P stays fixed, weights/element may reroll, shares the current completed-use limit with affix reforge. Externally locked cards cannot reforge, upgrade, fuse, transfer or list",
+    "Unified reforge protects the selected fields and rerolls the rest together; P and the current battle-stat total stay fixed. Externally locked cards cannot reforge, upgrade, fuse, transfer or list",
 
     "No signing, broadcast, private keys, credentials or arbitrary targets; Gateway gameplay may request one reusable unlimited CEL approval after explicit wallet confirmation. Approval is revocable, and old approvals persist until revoked separately. An upgrade can change Gateway behavior; budgets constrain intended payments, not the allowance.",
     "With queued-block, purchase authorizes automatic opening; the queue settles draws, reforge, upgrades, fusion and wheel after the fixed future block. No refund or reroll. Block producers can influence the hash; monitor keeper availability.",
     "prepare reports a fixed-block gas estimate, current gas price and advisory limit for queued entries; these can change, and gasLimit is never silently passed to the Binance wallet",
-    "inspect poolActivity=true requires 1-5 explicit pools and reports observed Swap input and LP fees over at most 1000 blocks, not future yield; unavailable RPC history is not zero activity",
-    "Liquidity is experimental; a deployment without a factory disables swaps, pool creation, add/remove liquidity, and pool approvals.",
     "inspect includeAttributes=true requires 1-20 explicit tokenIds and reads their bounded extension attributes through GameNFT; owner-controlled attribute code can be upgraded after a delay",
     "Money inputs are raw decimal strings for the selected asset; timestamps are Unix seconds; native value is a raw wei string copied from the prepared transaction (nonzero for BNB draws)",
     "Preserve reprepareInput after every cancellation or approval prerequisite",
     "Production chain56: use a user-controlled wallet and confirm transactions. Binance Agentic Wallet uses official baw preflight and real preview->execute; local31337 uses separate test signers only",
-    "Draw mode0 pays oracle-priced BNB. Extra credits can be bought in CELERY or earned as Wheel rewards; both expire at the next UTC midnight. Bought counts purchases only. Freeze day/version/nonce/proof and fee caps. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
+    "Draws pay oracle-priced BNB. Extra credits can be bought in CELERY or earned as Wheel rewards; both expire at the next UTC midnight. Bought counts purchases only. Freeze day/version/nonce/proof and fee caps. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
     "Task IDs: 0 self-attested check-in, 1 settled base draw, 2 hold at least five NFTs, 3 completed fusion, 4 three settled reforges, 5 self-attested Twitter share, 6 settled upgrade, 7 three distinct successful market listings, 8 five settled wheel spins. Each spin in a batch counts; same-card repeat listings do not. Claiming 5 declares sharing; the chain does not verify an external post.",
+    "A TaskProgressFailed event means a completed action did not record its daily task progress. No task retry or compensation is provided; a transaction can succeed despite the missed task.",
     "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event; never add Twitter or other self-attested claims without explicit user authorization.",
     "Daily base, task, Agent ID and extra draw quotas are configurable. Read the on-chain allowance and task status; each round may cap lower and each draw batch is at most eight.",
-    "Legacy reforge is fully random; requestReforgeMode positiveOnly=true multiplies the rounded affix base. Extra protected items are charged separately with a configurable growth multiplier. inspect.reforge exposes live parameters; preparation preserves the actual quote.",
+    "Unified reforge protects selected fields and rerolls every remaining field; positiveOnly affects unprotected affixes. Extra protected items are charged with a configurable growth multiplier.",
     "Upgrade consumes three distinct owned unlocked NFTs of identical quality and position. Pin revisions and max fee. queued-block locks them and settles automatically after the fixed future block; no refund. Read the current quality odds; output T is capped at5.",
     "Tier upgrade locks the main and two matching materials and the fee. queued-block settles automatically with no refund. Success raises T and battle stats; failure keeps main. Both outcomes consume materials and fee. Pin revisions and fee.",
     "Draw T odds are published by rules.initialSetWeights(packTier) and can change for new requests; existing cards retain their T. Read the current rules and pending request version.",
-    "Register an invite code once before the first merge: parentCode is exactly32 bytes, zero registers a root, nonzero requires an already registered parent. The parent is permanent; first merge auto-registers an unregistered account as a root. Computed codes cannot be used before registration",
-    "Referral bonus, share and daily cap are configurable; random fusion saves the request's terms. Overflow is minted and burned immediately, never deferred. Merge minOut and Merged.amount are user net. Under the initial zero-burn fusion fee policy, net supply increase is user net plus the minted fee plus inviter paid; subtract any fee burn under a different saved policy.",
+    "Register once with a permanent parentCode before a qualifying draw; a registered code is required. Each bound invitee counts at most once after a completed draw. Default one invitee earns one draw credit; the group size and credits are configurable.",
+    "claimInviteCredits claims all accumulated credits, valid on the current UTC day; draws still cost BNB. syncInvitee can retry a missed qualifying notification. Fusion has no invitation commission.",
     "NFT base values use0.01 CELERY steps and render with two decimals; CELERY remains18 decimals. Preserve raw integer amounts and never round ERC20 calldata to display precision",
     "No v3 redemption/Used/expectedNonce or round price/successBps parameters; Fusion burns NFTs and mints CELERY",
     "CelWheel spin and spinBatch reuse current Celery Gateway allowance or prepare an unlimited CELERY allowance for explicit wallet confirmation. Each request settles FIFO using its actual pool; the spin budget is stake times count. Queued spins cannot be refunded.",
-    "claimNative([to]) pulls the caller's WHOLE Treasury claimableNative (deferred BNB refunds and market payouts): no approval, no value, an exit that is never hookable, only the credited account can claim and `to` may be any address. It must have claimableNative>0 (NOTHING_TO_CLAIM); details.claim carries claimableWei, estimatedGasWei, worthClaiming (claimable >= 2x estimated gas) and a warning below the threshold, which is advisory only",
-    "claimRouterNative([to]) pulls the original recipient's whole Celery Gateway nativeClaimable balance; this is distinct from Treasury claimNative. It is a separate wallet-authorized transaction, with the same advisory gas comparison.",
+    "claimNative([to]) pulls the caller's WHOLE Treasury claimableNative (deferred BNB market refunds and payouts): no approval, no value, an exit that is never hookable, only the credited account can claim and `to` may be any address. It must have claimableNative>0 (NOTHING_TO_CLAIM); details.claim carries claimableWei, estimatedGasWei, worthClaiming (claimable >= 2x estimated gas) and a warning below the threshold, which is advisory only",
+    "claimGatewayNative([to]) pulls the original recipient's whole Celery Gateway nativeClaimable balance; this is distinct from Treasury claimNative. It is a separate wallet-authorized transaction, with the same advisory gas comparison.",
     "A reverted simulation of a hookable ENTRY with no contract-defined business error, while an owner-set actionHook is installed, is reported as simulation.error.code=HOOK_REVERT (originalCode kept): treat as not allowed right now, never loop or route around it",
     "plan, queue and advise are read-only planners bound to one block (queue is plan expanded into a to-do list; steps whose input depends on an earlier result carry input:null and must be replanned): plan honors budget (default zero spend, only free actions) and only lists actions that passed a prepare dry run; advise reports fusion sets, missing positions and EV numbers with an assumptions field, never guesses an EV that the rules config cannot support",
   ],

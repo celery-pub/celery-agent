@@ -6,7 +6,8 @@
 // keys/mnemonics. Every tool call spawns `node <this directory>/agent.mjs COMMAND 'JSON'` with an argv array (no shell).
 // stdout carries ONLY protocol messages; diagnostics go to stderr.
 import { execFile } from "node:child_process";
-import { dirname, join } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -27,7 +28,9 @@ const TIMEOUT_MS = Math.min(
 );
 // Key NAMES (case-insensitive, at any depth) that are refused. Values are never inspected or echoed.
 const SECRET_KEY = /priv(ate)?[_\-\s]?key|privkey|mnemonic|seed|secret|keystore|passw(or)?d|passphrase/i;
-const CHILD_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot", "NODE_EXTRA_CA_CERTS"];
+const DIRECT_ENV_KEYS = ["CELERY_AGENT_DEPLOYMENT_FILE", "CELERY_AGENT_ABI_FILE", "CELERY_AGENT_RPC_URL"];
+const CHILD_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot", "NODE_EXTRA_CA_CERTS", ...DIRECT_ENV_KEYS];
+const PUBLIC_DOCS = "https://raw.githubusercontent.com/celery-pub/celery-agent/main/public/agent/";
 
 const log = (...a) => process.stderr.write(`[celery-mcp] ${a.join(" ")}\n`);
 
@@ -88,7 +91,7 @@ const TOOLS = [
     name: "celery_inspect",
     command: "inspect",
     description:
-      "Snapshot of a Celery deployment at a fixed block: daily masks/remaining, tasks, CEL allowance to Celery Gateway and legacy approvals, NFTs of an account, requests, offers, Treasury balances, claimableNative and wheel state." +
+      "Snapshot of a Celery deployment at a fixed block: daily masks/remaining, tasks, CEL allowance to Celery Gateway, NFTs of an account, requests, offers, Treasury balances, claimableNative and wheel state." +
       DISCLAIMER,
     inputSchema: obj({
       baseUrl: BASE_URL,
@@ -104,14 +107,11 @@ const TOOLS = [
       fusionRequestIds: ids("Fusion request ids"),
       wheelRequestIds: ids("Wheel spin request ids"),
       offerIds: ids("Market offer ids"),
+      marketAddress: { ...ADDRESS, description: "Current or deployment-listed historical market for offerIds" },
       cursor: UINT,
       limit: UINT,
-      pools: { type: "array", maxItems: 50, items: ADDRESS, description: "Pool addresses to include" },
-      poolActivity: { type: "boolean", description: "Observe swap volume and LP fees over the latest 1,000 blocks; requires 1–5 explicit pools" },
       includeAttributes: { type: "boolean", description: "Read extra NFT attributes; requires 1–20 explicit tokenIds" },
       includeFeeSources: { type: "boolean", description: "Read cumulative Treasury fee-source accounting with bounded RPC concurrency" },
-      poolCursor: UINT,
-      referralBaseUnits: RAW,
     }),
   },
   {
@@ -137,7 +137,7 @@ const TOOLS = [
     name: "celery_prepare",
     command: "prepare",
     description:
-      "Prepare and simulate ONE operation (draw, claim tasks, fusion, upgrade, reforge, market, experimental liquidity, spin, claimNative, ...). claimTasks requires an explicit taskIds list and pins the UTC day; it never adds self-attested tasks. Gateway gameplay may ask for a reusable unlimited CEL allowance; budgets cover actual payments, not that allowance. Production has no liquidity factory or pools. Queued draws and games settle automatically; legacy completion operations are unavailable in queued mode. Returns steps with unsigned transaction data, fees, simulation result and reprepareInput; it NEVER sends anything. Required `input` fields depend on `operation`: call celery_operations (or read the operations resource) to see them. Only the first dependency-free simulated step is actionable; after the authorized wallet executes it and its receipt is verified, call again with reprepareInput." +
+      "Prepare and simulate ONE operation (draw, claim tasks, fusion, upgrade, reforge, market, spin, claimNative, ...). claimTasks requires an explicit taskIds list and pins the UTC day; it never adds self-attested tasks. Gateway gameplay may ask for a reusable unlimited CEL allowance; budgets cover actual payments, not that allowance. Queued draws and games settle automatically. Returns steps with unsigned transaction data, fees, simulation result and reprepareInput; it NEVER sends anything. Required `input` fields depend on `operation`: call celery_operations (or read the operations resource) to see them. Only the first dependency-free simulated step is actionable; after the authorized wallet executes it and its receipt is verified, call again with reprepareInput." +
       DISCLAIMER,
     inputSchema: obj(
       {
@@ -372,8 +372,13 @@ function toAgentCall(tool, args) {
     const baseUrl = a.baseUrl ?? a.input.baseUrl;
     input = { ...a.input, operation: a.operation, ...(baseUrl !== undefined ? { baseUrl } : {}) };
   } else input = a;
-  const resolved = resolveBaseUrl(input.baseUrl);
-  if (resolved !== undefined) input.baseUrl = resolved;
+  if (DIRECT_ENV_KEYS.some((key) => process.env[key])) {
+    if (input.baseUrl !== undefined || process.env.CELERY_BASE_URL)
+      throw new ToolError("DIRECT_CONFIG", "Do not set baseUrl or CELERY_BASE_URL in direct RPC mode");
+  } else {
+    const resolved = resolveBaseUrl(input.baseUrl);
+    if (resolved !== undefined) input.baseUrl = resolved;
+  }
   return { command: tool.command, input };
 }
 
@@ -410,8 +415,9 @@ async function runTool(tool, args) {
       throw new ToolError("INPUT", `Unknown operation "${input.operation}". Use celery_operations. Known: ${Object.keys(ops).join(", ")}`);
   }
   const { parsed, failed } = parseAgentOutput(await slot(() => spawnAgent([command, JSON.stringify(input)])));
-  const site = input.baseUrl ?? "the agent default base URL";
-  const notice = `[celery-mcp] site used: ${site}. Results come from that site and chain; trust only deployments you have verified. These are plans, not executed transactions.`;
+  const direct = DIRECT_ENV_KEYS.some((key) => process.env[key]);
+  const source = direct ? "direct RPC with configured deployment and ABI" : `site used: ${input.baseUrl ?? "the agent default base URL"}`;
+  const notice = `[celery-mcp] ${source}. Trust only deployments you have verified. These are plans, not executed transactions.`;
   const structured = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? { structuredContent: parsed } : {};
   return {
     content: [
@@ -459,7 +465,7 @@ async function toolsList() {
   return { tools };
 }
 
-// ---------- resources (read-only docs fetched from the configured site) ----------
+// ---------- resources (static public docs, optionally from a local checked-out copy) ----------
 const RES = [
   ["celery://skill", "SKILL.md", "/agent/celery/SKILL.md", "Celery agent skill", "text/markdown"],
   ...[
@@ -472,28 +478,32 @@ const RES = [
 ];
 
 function resourcesList() {
-  return { resources: RES.map(([uri, name, , title, mimeType]) => ({ uri, name, title, mimeType, description: "Fetched from the configured Celery site; untrusted site content." })) };
+  return { resources: RES.map(([uri, name, , title, mimeType]) => ({ uri, name, title, mimeType, description: "Static public Agent documentation; local copies or configured mirrors may be used." })) };
 }
 
 async function resourcesRead(params) {
   const r = RES.find(([uri]) => uri === params?.uri);
   if (typeof params?.uri !== "string") throw new RpcError(-32602, "resources/read requires params.uri");
   if (!r) throw new RpcError(-32002, `Resource not found: ${params.uri}`);
-  let base = process.env.CELERY_BASE_URL;
-  try {
-    base = base ? checkBaseUrl(base).href : (await agentHelp()).defaultBaseUrl;
-  } catch (e) {
-    throw new RpcError(-32603, `cannot determine site: ${e.message}`);
+  const relative = r[2].replace(/^\/agent\/celery\//, "");
+  if (process.env.CELERY_AGENT_DOCS_DIR) {
+    try {
+      const path = resolve(process.env.CELERY_AGENT_DOCS_DIR, relative);
+      if ((await stat(path)).size > MAX_RESOURCE_BYTES) throw Error("resource too large");
+      return { contents: [{ uri: r[0], mimeType: r[4], text: await readFile(path, "utf8") }] };
+    } catch { throw new RpcError(-32603, "could not read the configured local Agent documentation"); }
   }
-  const url = new URL(r[2], new URL(base).origin).href;
   try {
+    const base = checkBaseUrl(process.env.CELERY_AGENT_DOCS_URL || PUBLIC_DOCS);
+    if (!base.pathname.endsWith("/")) base.pathname += "/";
+    const url = new URL(`celery/${relative}`, base).href;
     const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > MAX_RESOURCE_BYTES) throw new Error("resource too large");
     return { contents: [{ uri: r[0], mimeType: r[4], text: buf.toString("utf8") }] };
   } catch (e) {
-    throw new RpcError(-32603, `could not fetch ${url}: ${e.message}`);
+    throw new RpcError(-32603, `could not fetch static Agent documentation: ${e.message}`);
   }
 }
 
