@@ -213,7 +213,7 @@ These are text guides to choose a posture with the user. They are not code param
 4. EV and risk: for priced trades or paid game actions, compare expected value after fees, burn and gas in one unit; do not replace an unavailable value with a guess. For any trade, use explicit assumptions, alternatives and the user’s risk limits. If the inputs or risk limits needed for the decision are missing, do nothing.
 5. Budget: does total worst-case spend (BNB at quote +2%, CELERY exact, plus approvals and gas) fit inside the budget and leave BNB for gas?
 6. Prepare and simulate: `prepare` status, decoded arguments, `steps`, `simulation.status:passed`, fee fields vs the user's caps; only the first dependency-free step is actionable; review approval scope: gameplay can request a reusable unlimited CELERY approval to Gateway; experimental arena approvals remain separate; reset first when required.
-7. Red lines: not the wheel unless explicitly requested; not task 5; not an auto-loop; no hook bypass; not a cancel of a ready request; not a refund before the applicable mode-specific expiry.
+7. Red lines: not the wheel unless explicitly requested; not task 5; not an auto-loop; no hook bypass; production queued gameplay requests cannot be cancelled or refunded. Experimental Arena has separate exit rules.
 8. Production gate: on chain 56 the Binance preflight in `binance.json` is satisfied; local-only tools were not used.
 9. Verify: after execution, `receipt` with `expected` and `verified:true`, then a fresh `inspect`. Unknown outcome means check the receipt or history, not re-send.
 10. Stop condition: one action done, next one re-planned from scratch; stop if the result differs from the expectation.
@@ -222,7 +222,7 @@ Report to the user before and after each action:
 - What and why: operation, profile used (collector / trader / farmer), the specific token ids or request ids.
 - Money: asset, raw amount and formatted amount, fee, burn share, approval target and amount, gas estimate and whether BNB is sufficient, remaining budget (`budget.remaining`).
 - EV: the net expected value with its unit, the assumptions it depends on (`advise.assumptions`), and any `null` or `evUnavailableReason`. State plainly that it is an expectation, not a guarantee.
-- State: block number, `isAgent`, task status, claimable BNB (`claimableNative` with `worthClaiming`), pending request statuses (waiting, ready, refundable at timestamp).
+- State: block number, `isAgent`, task status, claimable BNB (`claimableNative` with `worthClaiming`), and pending queued request and block progress.
 - Risks and notes: `HOOK_REVERT` or other error codes with `originalCode`, slippage margins, deadlines, anything marked unverified, and anything you chose not to do and why (`skipped` entries such as `BUDGET_NATIVE`, `NOT_WORTH_CLAIMING`, `NOT_REQUESTED`).
 - Proof: transaction hash and `receipt.verified`, or the explicit statement that the step is unexecuted.
 

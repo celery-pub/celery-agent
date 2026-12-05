@@ -41,7 +41,7 @@ export const CONTRACT_KEYS = [
 ];
 // Identity metadata is optional for ordinary gameplay; the task reads its live adapter.
 const GAME_CONTRACT_KEYS = CONTRACT_KEYS.filter((key) => key !== "gate" && key !== "registry");
-export const OPTIONAL_CONTRACT_KEYS = ["rulesState", "rulesEngine", "settlementQueue", "wheel", "oracle", "attributes", "controllerManager", "coreUpgradeManager", "tasks", "vault", "gameplayRegistry", "arena", "arenaRandom", "arenaVrf", "season", "battleRules", "blacklistHook", "ladderBook"];
+export const OPTIONAL_CONTRACT_KEYS = ["rulesState", "rulesEngine", "settlementQueue", "wheel", "wheelStatistics", "oracle", "attributes", "controllerManager", "coreUpgradeManager", "tasks", "vault", "gameplayRegistry", "arena", "arenaRandom", "arenaVrf", "season", "battleRules", "blacklistHook", "ladderBook"];
 const REGISTRY = "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F";
 const MAX = (1n << 256n) - 1n;
 const definition = (required, optional = []) => ({ required, optional });
@@ -1282,7 +1282,16 @@ export async function loadContext(input) {
       "ABI", "Stale ABI: tasks.WheelDrawCreditsGranted event");
     links.push(["mint", "tasks", "tasks"], ["tasks", "mint", "mint"], ["tasks", "nft", "nft"]);
   }
-  if (ctx.wheel) must(ctx.tasks, "DEPLOYMENT", "Wheel draw rewards require the bound DailyTasks module");
+  if (ctx.wheel) {
+    must(ctx.tasks, "DEPLOYMENT", "Wheel draw rewards require the bound DailyTasks module");
+    must(ctx.wheelStatistics, "DEPLOYMENT", "Wheel requires its statistics contract");
+    for (const [key, name] of [["wheel", "statistics"], ["wheelStatistics", "wheel"], ["wheelStatistics", "bigWins"],
+      ["wheelStatistics", "recentWins"], ["wheelStatistics", "hitCounts"]])
+      must(abis[key]?.some((f) => f.type === "function" && f.name === name), "ABI", `Stale wheel statistics ABI: ${key}.${name}`);
+    // Statistics can be unavailable independently; the wheel's binding remains mandatory.
+    // Its reverse binding is checked when reporting statistics, not for unrelated actions.
+    links.push(["wheel", "statistics", "wheelStatistics"]);
+  }
   if (ctx.addresses.vault) links.push(["treasury", "vault", "vault"]);
   if (ctx.addresses.oracle) links.push(["mint", "oracle", "oracle"]);
   for (const [key, name, inputs] of [["nft", "marketTreasury", 0], ["treasury", "marketChangeCount", 0], ["treasury", "retiredMarket", 1]])
@@ -1678,7 +1687,7 @@ const REQUEST_EVENTS = {
 };
 async function wheelOverview(ctx) {
   const r = (n, a = []) => ctx.read("wheel", n, a);
-  const [pool, escrowed, phi, maxBet, minStake, targetPool, feeBps, policy, gammaBps, sweepBps, maxMult100, tbl, hook, activationThreshold, isOpen, drawRewardMinPool] =
+  const [pool, escrowed, phi, maxBet, minStake, targetPool, feeBps, policy, gammaBps, sweepBps, maxMult100, tbl, hook, activationThreshold, isOpen, drawRewardMinPool, statisticsProgress] =
     await Promise.all([
       r("pool"),
       r("escrowed"),
@@ -1696,12 +1705,15 @@ async function wheelOverview(ctx) {
       ctx.abis.wheel.some((f) => f.type === "function" && f.name === "activationThreshold") ? r("activationThreshold") : 0n,
       ctx.abis.wheel.some((f) => f.type === "function" && f.name === "isOpen") ? r("isOpen") : true,
       r("drawRewardMinPool").catch(() => null),
+      Promise.all([r("totalSpins"), r("statisticsProcessed"), ctx.read("wheelStatistics", "wheel")]).catch(() => null),
     ]);
   const mult100 = [...tbl[0]].map(Number),
     cum = [...tbl[1]].map(BigInt),
     probPpb = cum.map((c, i) => c - (i ? cum[i - 1] : 0n));
   const sum = mult100.reduce((a, m, i) => a + BigInt(m) * probPpb[i], 0n);
   const [policyVersion, burnBps, wheelBps] = policy;
+  const statisticsAvailable = statisticsProgress !== null && same(statisticsProgress[2], ctx.wheel)
+    && BigInt(statisticsProgress[0]) >= BigInt(statisticsProgress[1]);
   return {
     address: ctx.wheel,
     pool: money(ctx, "celery", pool),
@@ -1712,6 +1724,8 @@ async function wheelOverview(ctx) {
     activationThreshold: money(ctx, "celery", activationThreshold),
     drawRewardMinPool: drawRewardMinPool == null ? null : money(ctx, "celery", drawRewardMinPool),
     isOpen,
+    statistics: { address: ctx.wheelStatistics, available: statisticsAvailable,
+      pending: statisticsAvailable ? BigInt(statisticsProgress[0]) - BigInt(statisticsProgress[1]) : null },
     phi: formatUnits(BigInt(phi), 18),
     feeBps,
     feePolicy: { version: policyVersion, burnBps, wheelBps, treasuryBps: 10000 - Number(burnBps) - Number(wheelBps),
