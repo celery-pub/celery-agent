@@ -352,7 +352,7 @@
       "sharedLimit": 5,
       "pKeeps": true,
       "formula": "Battle base uses the live GameRules genes base multiplier. Count protected affixes and battle fields together toward the Reforge free allowance and surcharge; quoteUnifiedReforge is authoritative.",
-      "note": "No expected income/ROI; quotes are costs, P cannot improve."
+      "note": "No expected income is reported; quotes are costs, P cannot improve."
     },
     "unified": "Initially three protected items across both groups are free; the first extra uses the quality protection fee times the step, and each later item initially costs twice the previous one. A fully protected group incurs no base fee. Positive-only affects the affix base only. Read freeProtectionCount, protectionGrowthBps and the live quote. One request and shared completed use. Bits 0..2 protect existing affixes; bits 3..6 protect ATK, DEF, SPD and element. The current contract rejects exactly two protected stats; zero, one or all three are permitted. Preserve their current total and accumulated T multipliers."
   },
@@ -505,7 +505,7 @@
     "stake": "minStake <= stake <= maxBet; maxBet = pool*gamma/maxMultiplier follows the live pool so even the top multiplier cannot empty it",
     "payout": "Gross is floor(stake*multiplier*phi), phi=min(1,pool/targetPool), capped at gamma*pool. Eligible mystery outcomes pay 90% gross in CEL and convert 10% to a probabilistic draw credit; others pay gross in CEL.",
     "fee": "The initial stake fee is ceil(stake*500/10000); source 5 initially allocates that fee 0% burn / 0% retained in the wheel / 100% Treasury. The rest of the stake joins the pool before payout. Wheel feeBps and Gateway source-5 split are independently adjustable and saved per single spin or batch; actual burn uses the saved Gateway fee policy. A configured retained fee share remains in the pool, not a Gateway reserve.",
-    "expectedReturn": "Reference table mean is 0.88 at full pool before caps and mystery conversion. Actual CEL return can be lower when conversion applies; a draw credit is not CEL, expires and still requires BNB.",
+    "payoutTerms": "Actual CEL payout depends on the live pool, cap and mystery conversion; a draw credit is not CEL, expires and still requires BNB.",
     "timeout": "Queued spins cannot cancel or refund.",
     "approval": "When needed, request a reusable unlimited CELERY allowance to Celery Gateway with explicit wallet confirmation; it can be revoked. Prior approvals persist until separately revoked.",
     "settlementMode": "queued-block commits a future block and settles automatically via the keeper; no refund.",

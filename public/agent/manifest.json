@@ -125,7 +125,7 @@
     "readOnlyPlanners": {
       "plan": "ordered next actions with exact prepare inputs, honors a budget (default zero spend), dry-run through prepare",
       "queue": "plan's snapshot expanded into an ordered to-do list: every step with exact prepare input, requires, worst-case cost; a suggestion not an authorization, receipt verified=true then replan after each step",
-      "advise": "fusion set completion plus upgrade/reforge expected value with explicit assumptions; arena lineups, probability/XP estimates and genes costs with assumptions, no cash ROI"
+      "advise": "fusion set completion plus upgrade/reforge expected value with explicit assumptions; arena lineups, probability/XP estimates and genes costs with assumptions, no cash-return estimate"
     },
     "mcp": {
       "repositoryPath": "protocol/scripts/mcp-server.mjs",

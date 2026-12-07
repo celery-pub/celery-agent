@@ -115,7 +115,7 @@ Only deployments that include a wheel contract (`wheel` in the deployment file) 
 
 The 5% is the initial stake fee, rounded up; Celery Gateway source 5 initially allocates that fee 0% burn / 0% retained by the wheel / 100% Treasury. The Treasury owner can change the stake fee and the source-5 split separately. A spin or batch saves both versions at submission; later parameter changes affect new requests, while the pool remains live. Any retained fee share stays in the wheel rather than becoming a Gateway funding reserve. Actual burn is determined by the saved Gateway policy. Read `currentWheelFeePolicy()` for new requests and `requestFeePolicyVersion(id)` and `feePolicyAt(5,version)` for a pending spin.
 
-At the initial full-pool payout factor and probability table, the gross payout multiplier has a theoretical mean of 0.88 of the stake. A qualifying result may replace part of the CEL payout with a chance of a draw credit, so this is not a guarantee of CEL returned. Individual outcomes, pool changes and gas affect the result; verify settled requests and payouts on chain.
+A qualifying result may replace part of the CEL payout with a chance of a draw credit. Individual outcomes, pool changes and gas affect the result; verify settled requests and payouts on chain.
 
 **Limits.** Max bet = 0.5 x pool / 1000, so even the top multiplier cannot take more than half of the pool. Min stake is set per deployment. Read `maxBet`, `maxPrize`, `preview(stake)` and `baseReward(stake)` live before spinning.
 
