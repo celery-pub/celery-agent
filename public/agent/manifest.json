@@ -389,7 +389,7 @@
       {
         "tier": 0,
         "name": "Standard",
-        "regularUsdRaw": "400000000000000000",
+        "regularUsdRaw": "600000000000000000",
         "initialHoldThresholdCeleryRaw": "0",
         "qualityWeights": [
           6000,
@@ -402,7 +402,7 @@
       {
         "tier": 1,
         "name": "Advanced",
-        "regularUsdRaw": "900000000000000000",
+        "regularUsdRaw": "1200000000000000000",
         "initialHoldThresholdCeleryRaw": "1000000000000000000000",
         "qualityWeights": [
           2500,
@@ -415,7 +415,7 @@
       {
         "tier": 2,
         "name": "Premium",
-        "regularUsdRaw": "2000000000000000000",
+        "regularUsdRaw": "2500000000000000000",
         "initialHoldThresholdCeleryRaw": "2000000000000000000000",
         "qualityWeights": [
           0,

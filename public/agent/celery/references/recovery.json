@@ -14,7 +14,7 @@
     "INVALID_WORK": "Use actual chain challenge/difficulty and ABI-encoded bytes32,uint256 proof",
     "WORK_LIMIT": "Continue work at nextNonce if non-null; do not bypass work",
     "TASK_CLAIMED": "Already claimed this task today; next UTC day needs fresh tasks",
-    "MINT_QUOTA": "Inspect the shared daily remaining count and per-round wallet and supply limits. Any seven claimed tasks unlock four additional shared slots; task 39 also adds two. Each batch is at most eight.",
+    "MINT_QUOTA": "Inspect the shared daily remaining count and per-round wallet and supply limits. Any seven claimed tasks unlock four additional shared slots; task 39 also adds two. Each batch is at most twenty.",
     "FEE_EXCEEDED": "The current fee exceeds maxFeeUnits, or the supplied native value is below the BNB quote. Reinspect and obtain approval before changing the payment or cap.",
     "ROUND_UNAVAILABLE": "Respect the round pause and time window; already submitted queued draws settle separately and cannot be refunded.",
     "REQUEST_STATE": "Inspect the actual request and queue. queued-block jobs wait for the fixed target and automatic settlement; they cannot refund.",
@@ -97,7 +97,9 @@
     "NotOwner": "Check the actual asset owner and request state; queued draws mint to the original buyer.",
     "UnauthorizedSettlement": "Only the settlement queue can finish a queued request; wait for a keeper or trigger the request through its queue lane.",
     "UnauthorizedConsumer": "Read Random.allowedConsumers for the actual caller contract. A revoked permission blocks new requests but not settlement of existing ones.",
-    "DRAW_RESERVATIONS_DISABLED": "DailyMint is not authorized by Random; stop new draws and report it. Existing requests can still be recorded and settled."
+    "DRAW_RESERVATIONS_DISABLED": "DailyMint is not authorized by Random; stop new draws and report it. Existing requests can still be recorded and settled.",
+    "TermsChanged": "Wheel configuration or fee policy changed after the confirmed preview. Re-inspect the terms and ask the user to decide again; do not silently update the expected versions.",
+    "COLLECTOR_UNAVAILABLE": "The additional gameplay module is not currently registered. Verify the address and governance before setting a nonzero module budget; zero still revokes an existing budget."
   },
   "contractErrors": "Decoded actual ABI errors are returned as code when available. Common: StaleQuote, InvalidWork, LimitExceeded, InvalidRequest, InvalidLock, InvalidProtection, TokenLocked, StaleRevision, InvalidListing, InvalidOffer, Slippage, Expired, InvalidAmount, AmountTooLarge, ModuleNotBound, UnauthorizedCollector.",
   "bawReference": "binance.json; 351802/351804 require settings/App resolution, 351803 is blocked, 351805 is simulation failure, 20003008 Agent ID service failure is not an unclaimed result",
@@ -105,7 +107,7 @@
   "randomnessMode": {
     "precedence": "Read drawMode and randomnessMode; queued-block games settle automatically.",
     "unknown-transaction": "Reconcile receipt and current inventory/request state before retrying; a prior transaction may already have paid for packs, consumed cards or settled funds.",
-    "queued-block": "Inspect queue and request. The keeper records the fixed target and triggers finish; recovery verifies historical headers after a missed window. No refund.",
+    "queued-block": "Inspect the queue and original request. The keeper records the fixed target and triggers finish; verified historical headers recover missed hashes. A delayed compatible repair may preserve pending requests; no refund or reroll is available, and not every failure can be repaired.",
     "queued-draw": "Inspect the original MintRequested ID and queue. A missed target needs verified recovery; no refund or reroll."
   }
 }

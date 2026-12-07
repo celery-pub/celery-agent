@@ -4,7 +4,7 @@
 
 How to decide what to do, using only the read-only tools: `inspect`, `plan`, `queue`, `advise`, `prepare` (prepares and simulates, never signs), `receipt` and the `operations` catalog (`celery_operations` over MCP; the MCP names are `celery_inspect`, `celery_plan`, `celery_queue`, `celery_advise`, ...). This file is guidance, not code: it adds no commands and no parameters. It is linked from [SKILL.md](../SKILL.md) and from the manifest (`references.playbook`). Mechanics live in [gameplay.md](gameplay.md), [economy.json](economy.json), [operations.json](operations.json), [state-machines.json](state-machines.json), [recovery.json](recovery.json) and [mcp.md](mcp.md). If this file disagrees with a live `inspect` or `advise` result, the live result wins.
 
-Conventions. BNB and CELERY have 18 decimals; inspect.account.balances reports both. Compute with raw integers. Every draw pays BNB; extra credits may be purchased with CELERY or awarded by the Wheel and expire at the next UTC midnight after delivery. Market prices use BNB or CELERY. "score" means the raw CELERY-scale intrinsic score of an NFT. Numeric examples are illustrative; read the current deployment rules from inspect and advise.
+Conventions. BNB and CELERY have 18 decimals; inspect.account.balances reports both. Compute with raw integers. Every draw pays BNB; extra credits may be purchased with CELERY or claimed from invitations and expire at the next UTC midnight after delivery. Market prices use BNB or CELERY. "score" means the raw CELERY-scale intrinsic score of an NFT. Numeric examples are illustrative; read the current deployment rules from inspect and advise.
 
 ## Queued draw scope
 
@@ -162,7 +162,7 @@ Reality check: the protocol sets no price cap and no price floor; nothing guaran
 ### 2.9 Draws and the wheel (for completeness)
 
 - A draw's expected score, if you want a rough number, is the quality-weighted mean of the `E[fresh]` figures in 2.4 using the round's quality weights. At the default weights (60/25/10/4/1%) this is about 77 CELERY-scale (my arithmetic on the example `E[fresh]` values, not an advise output; **unverified** for a live round: read `inspect.round` and `rules`). It is a score, not market value, and sets need all eight positions.
-- Wheel: Gross payout = `floor(stake * multiplier * phi)` capped at `gamma * pool`. Only for a qualifying mystery result, initially requiring a settlement pool of at least 100,000 CEL, is 10% of gross converted to a probabilistic draw credit and 90% paid in CEL; all other results pay gross in CEL. Read [wheel rules](randomness-and-odds.md#wheel-mystery-reward) and `isOpen`, `activationThreshold`, `maxBet`, `minStake` and `maxPrize` live. The initial stake fee is 5%; source-5 Celery Gateway defaults to 0% burn / 0% retain / 100% Treasury. Wheel fee and Gateway split are adjustable independently and saved at submission. Payouts can vary with the pool and reward conversion, and individual spins can lose.
+- Wheel: Gross payout = `floor(stake * multiplier * phi)` capped at `gamma * pool`. Read [wheel rules](randomness-and-odds.md#wheel-settlement) and `isOpen`, `activationThreshold`, `maxBet`, `minStake` and `maxPrize` live. The initial stake fee is 5%; source-5 Celery Gateway defaults to 0% burn / 0% retain / 100% Treasury. Wheel fee and Gateway split are adjustable independently and saved at submission. Payouts can vary with the settlement pool, and individual spins can lose.
 
 ## 3. Strategy profiles
 

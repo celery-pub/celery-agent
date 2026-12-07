@@ -45,9 +45,8 @@
     "max": 20,
     "taskCarryover": false,
     "feeMultipliers": [
-      1,
-      1,
-      1,
+      2,
+      2,
       2,
       3,
       4,
@@ -56,18 +55,19 @@
       4,
       4,
       4,
+      4,
       4
     ],
-    "feeMultipliersNote": "The first 12 BNB discount rates are configurable; all draw types and packs share one daily sequence, and draw 13 onward is always full price.",
-    "unit": "Initial Standard price is 1e17 USD18 per unit; each pack has an independently adjustable unit. Use packPricing and quoteMint.",
-    "batch": "Use available task slots first, then shared purchased or wheel-awarded credits; 1–8 cards per request. Round supply applies to every draw; the round wallet limit applies only to task/base slots.",
+    "feeMultipliersNote": "These initial multipliers use one quarter of the full pack price as their unit: 2 means 50%, 3 means 75%, and 4 means 100%. The first 12 BNB discount rates are configurable; all draw types and packs share one daily sequence, and draw 13 onward is always full price.",
+    "unit": "Initial Standard full price is 6e17 USD18; each pack has an independently adjustable full price. Use packPricing and quoteMint.",
+    "batch": "Use available task slots first, then shared purchased or invitation credits; 1–20 cards per request. Round supply applies to every draw; the round wallet limit applies only to task/base slots.",
     "randomMiss": false,
     "refund": "Queued requests cannot refund; missing target hashes require verified historical-header recovery.",
     "extra": {
       "baseCount": 4,
       "allTasksBonusCount": 4,
       "baseIndependentOfTasks": true,
-      "sharedRoundSupplyAndWalletLimit": "Round supply applies to every draw; round wallet limit applies to free task credits, not purchased or wheel-awarded credits.",
+      "sharedRoundSupplyAndWalletLimit": "Round supply applies to every draw; round wallet limit applies to free task credits, not purchased or invitation credits.",
       "bonusTaskCount": 7,
       "bonusCounting": "Any claimed task, including Agent ID and registered tasks even if not eligible for an ordinary credit."
     },
@@ -76,34 +76,34 @@
       "paymentAsset": "BNB",
       "note": "Every draw pays BNB. CELERY buys extra same-day credits and does not pay or discount the BNB draw price."
     },
-    "maxDailyIncludingExtras": "20 task/base slots initially, plus purchased or wheel-awarded credits subject to supply and per-request maximum; every draw still pays BNB",
+    "maxDailyIncludingExtras": "20 task/base slots initially, plus purchased or invitation credits subject to supply and per-request maximum; every draw still pays BNB",
     "taskUnlockCap": 7,
     "twitterVerification": "Self-attested on-chain; opening a share intent does not prove an external post. No automatic posting.",
     "feeUnitsUSD18": [
-      "100000000000000000",
-      "100000000000000000",
-      "100000000000000000",
-      "200000000000000000",
       "300000000000000000",
-      "400000000000000000",
-      "400000000000000000",
-      "400000000000000000",
-      "400000000000000000",
-      "400000000000000000",
-      "400000000000000000",
-      "400000000000000000"
+      "300000000000000000",
+      "300000000000000000",
+      "450000000000000000",
+      "600000000000000000",
+      "600000000000000000",
+      "600000000000000000",
+      "600000000000000000",
+      "600000000000000000",
+      "600000000000000000",
+      "600000000000000000",
+      "600000000000000000"
     ],
     "fullEightUSDByTier": [
-      "2.00",
-      "4.50",
-      "10.00"
+      "3.75",
+      "7.50",
+      "15.625"
     ],
     "fullEightUSDByTierNote": "Initial total for the first eight draws of one pack on a fresh UTC day; later batches or changed discount rates have different totals.",
     "packs": [
       {
         "tier": 0,
         "name": "Standard",
-        "regularUsdRaw": "400000000000000000",
+        "regularUsdRaw": "600000000000000000",
         "qualityWeights": [
           6000,
           2500,
@@ -116,7 +116,7 @@
       {
         "tier": 1,
         "name": "Advanced",
-        "regularUsdRaw": "900000000000000000",
+        "regularUsdRaw": "1200000000000000000",
         "qualityWeights": [
           2500,
           4000,
@@ -129,7 +129,7 @@
       {
         "tier": 2,
         "name": "Premium",
-        "regularUsdRaw": "2000000000000000000",
+        "regularUsdRaw": "2500000000000000000",
         "qualityWeights": [
           0,
           2000,
@@ -141,7 +141,7 @@
       }
     ],
     "sharedAcrossPacks": [
-      "free task and purchased/wheel-awarded extra credits",
+      "free task and purchased/invitation extra credits",
       "one account-wide daily BNB discount sequence"
     ],
     "agentIdTask": {
@@ -152,12 +152,12 @@
       "dailyBonusSharedSlots": 2
     },
     "fullTenUSDByTier": [
-      "2.80",
-      "6.30",
-      "14.00"
+      "4.95",
+      "9.90",
+      "20.625"
     ],
     "packHoldRequirement": "Standard is open; Advanced/Premium require the live wallet CELERY balance to meet rules.packHoldThreshold at request time. Thresholds can change; existing requests still settle.",
-    "maxNote": "The limit applies to initially available task and base credits; separately purchased or wheel-awarded credits expire at next UTC midnight; purchases have no daily business cap.",
+    "maxNote": "The limit applies to initially available task and base credits; separately purchased or invitation credits expire at next UTC midnight; purchases have no daily business cap.",
     "purchasedCredits": {
       "expiry": "next UTC midnight",
       "dailyBusinessCap": null,
@@ -503,14 +503,13 @@
     "optional": "Production defaults to predeploying Wheel in warm-up; some local deployments may omit it.",
     "unit": "CELERY raw (18 decimals); multipliers are x100 in the contract and shown as decimals",
     "stake": "minStake <= stake <= maxBet; maxBet = pool*gamma/maxMultiplier follows the live pool so even the top multiplier cannot empty it",
-    "payout": "Gross is floor(stake*multiplier*phi), phi=min(1,pool/targetPool), capped at gamma*pool. Eligible mystery outcomes pay 90% gross in CEL and convert 10% to a probabilistic draw credit; others pay gross in CEL.",
-    "fee": "The initial stake fee is ceil(stake*500/10000); source 5 initially allocates that fee 0% burn / 0% retained in the wheel / 100% Treasury. The rest of the stake joins the pool before payout. Wheel feeBps and Gateway source-5 split are independently adjustable and saved per single spin or batch; actual burn uses the saved Gateway fee policy. A configured retained fee share remains in the pool, not a Gateway reserve.",
-    "payoutTerms": "Actual CEL payout depends on the live pool, cap and mystery conversion; a draw credit is not CEL, expires and still requires BNB.",
+    "payout": "CEL payout is floor(stake*multiplier*phi), phi=min(1,pool/targetPool), capped at gamma*pool.",
+    "fee": "The initial stake fee is included in the stake and is ceil(stake*500/10000); the payout multiplier uses the full stake; source 5 initially allocates that fee 0% burn / 0% retained in the wheel / 100% Treasury. The rest of the stake joins the pool before payout. Wheel feeBps and Gateway source-5 split are independently adjustable and saved per single spin or batch; actual burn uses the saved Gateway fee policy. A configured retained fee share remains in the pool, not a Gateway reserve.",
+    "payoutTerms": "Actual CEL payout depends on the live settlement pool and cap.",
     "timeout": "Queued spins cannot cancel or refund.",
     "approval": "When needed, request a reusable unlimited CELERY allowance to Celery Gateway with explicit wallet confirmation; it can be revoked. Prior approvals persist until separately revoked.",
     "settlementMode": "queued-block commits a future block and settles automatically via the keeper; no refund.",
-    "activation": "Predeployed wheel stays closed until pool first reaches activationThreshold (initially 10000 CEL; targetPool is separately 5000 CEL); after opening, a later decline does not close it. Read isOpen and activationThreshold.",
-    "mysteryReward": "Initial eligibility: settlement pool at least 100000 CEL, stake strictly >50 CEL and settlement gross between 300 and 500 CEL inclusive. Nominal=floor(gross*10%); chance of one same-day credit=nominal/800 CEL. Terms are adjustable and saved by configVersion; failed delivery is retryable and credits on successful UTC day."
+    "activation": "Predeployed wheel stays closed until pool first reaches activationThreshold (initially 10000 CEL; targetPool is separately 5000 CEL); after opening, a later decline does not close it. Read isOpen and activationThreshold."
   },
   "advice": {
     "scoreUnits": "EV numbers use the raw CELERY-scale intrinsic score of GameRules.score (the unit the Upgrade fee table is calibrated in), not market prices",

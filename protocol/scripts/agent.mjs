@@ -15,7 +15,6 @@ import {
   keccak256,
   toFunctionSelector,
   formatUnits,
-  stringToHex,
   zeroAddress,
   zeroHash,
 } from "viem";
@@ -47,6 +46,7 @@ const MAX = (1n << 256n) - 1n;
 const definition = (required, optional = []) => ({ required, optional });
 export const OPERATIONS = {
   approveToken: definition(["asset", "spender", "amountUnits"]),
+  setAdditionalCollectorAllowance: definition(["collector", "amountUnits"]),
   approveNft: definition(["tokenId"], ["approved"]),
   forceReleaseExternalLock: definition(["tokenId"]),
   claimTask: definition(["task"]),
@@ -65,20 +65,21 @@ export const OPERATIONS = {
       "challenge",
       "maxFeeWei",
       "valueWei",
+      "maxKeeperFeeWei",
       "maxIterations",
     ],
   ),
-  requestUnifiedReforge: definition(["tokenId", "mask", "positiveOnly"], ["expectedRevision", "maxFeeUnits"]),
+  requestUnifiedReforge: definition(["tokenId", "mask", "positiveOnly"], ["expectedRevision", "maxFeeUnits", "maxKeeperFeeWei"]),
   requestUpgrade: definition(
     ["tokenIds"],
-    ["expectedRevisions", "maxFeeUnits"],
+    ["expectedRevisions", "maxFeeUnits", "expectedBonusBps", "expectedRulesVersion", "maxKeeperFeeWei"],
   ),
-  requestTierUpgrade: definition(["tokenIds"], ["expectedRevisions", "maxFeeUnits"]),
+  requestTierUpgrade: definition(["tokenIds"], ["expectedRevisions", "maxFeeUnits", "expectedSuccessBps", "expectedRulesVersion", "maxKeeperFeeWei"]),
   recycle: definition(["tokenId", "minOutUnits"], ["expectedRevision"]),
-  requestMerge: definition(["tokenIds", "minOutUnits"], ["expectedRevisions"]),
+  requestMerge: definition(["tokenIds", "minOutUnits"], ["expectedRevisions", "maxKeeperFeeWei"]),
   list: definition(
     ["tokenId", "asset", "priceUnits", "expiry"],
-    ["expectedRevision"],
+    ["expectedRevision", "maxFeeUnits"],
   ),
   cancelListing: definition(["tokenId"]),
   buy: definition(
@@ -91,7 +92,7 @@ export const OPERATIONS = {
   ),
   makeOffer: definition(
     ["tokenId", "asset", "priceUnits", "expiry"],
-    ["expectedRevision"],
+    ["expectedRevision", "maxFeeUnits"],
   ),
   acceptOffer: definition(["offerId"]),
   cancelOffer: definition(["offerId"], ["marketAddress"]),
@@ -108,9 +109,8 @@ export const OPERATIONS = {
   setRoundPaused: definition(["roundId", "paused"]),
   withdraw: definition(["asset", "to", "amountUnits"]),
   acceptOwnership: definition(["module"]),
-  spin: definition(["stakeUnits"], ["minBaseRewardUnits"]),
-  spinBatch: definition(["stakeUnits", "count"], ["minBaseRewardUnits"]),
-  retryDrawReward: definition(["requestId"]),
+  spin: definition(["stakeUnits"], ["minBaseRewardUnits", "expectedConfigVersion", "expectedFeePolicyVersion", "maxKeeperFeeWei"]),
+  spinBatch: definition(["stakeUnits", "count"], ["minBaseRewardUnits", "expectedConfigVersion", "expectedFeePolicyVersion", "maxKeeperFeeWei"]),
   claimNative: definition([], ["to"]),
   claimGatewayNative: definition([], ["to"]),
   setArenaLockApproval: definition(["approved"]),
@@ -129,7 +129,12 @@ export const OPERATIONS = {
 // Read-only planning commands (no signing, no state change).
 export const PLANNERS = ["plan", "queue", "advise"];
 const ARENA_OPERATIONS = new Set(["setArenaLockApproval", "createChallenge", "acceptChallenge", "cancelChallenge", "settleMatch", "refundMatch", "claimCredit", "proposeSeasonRoot", "challengeSeasonRoot", "finalizeSeason", "claimSeasonReward", "donateSeasonPool"]);
-const QUEUED_OPERATIONS = new Set(["requestMint", "requestUnifiedReforge", "requestUpgrade", "requestTierUpgrade", "requestMerge", "spin", "spinBatch"]);
+const QUEUED_FINISH = { requestMint: "finishMint(uint256)", requestUnifiedReforge: "finishReforge(uint256)",
+  requestUpgrade: "finishUpgrade(uint256)", requestTierUpgrade: "finishTierUpgrade(uint256)",
+  requestMerge: "finishMerge(uint256)", spin: "finishSpin(uint256)", spinBatch: "finishSpin(uint256)" };
+const QUEUED_CONTRACT = { requestMint: "mint", requestUnifiedReforge: "reforge", requestUpgrade: "upgrade",
+  requestTierUpgrade: "upgrade", requestMerge: "fusion", spin: "wheel", spinBatch: "wheel" };
+const QUEUED_OPERATIONS = new Set(Object.keys(QUEUED_FINISH));
 const BAW_MAX_GAS_LIMIT = 15_000_000n;
 
 /** Estimates are advisory snapshots; never put a gasLimit in a wallet preview without user authorization. */
@@ -239,8 +244,8 @@ const mergeDetails = (v) =>
     "revisions",
   ]);
 const upgradeQuote = (v) =>
-  struct(v, ["fee", "sourceQuality", "targetQuality", "position", "revisions"]);
-const tierUpgradeQuote = v => struct(v, ["fee", "successBps", "sourceTier", "targetTier", "quality", "position", "revisions"]);
+  struct(v, ["fee", "sourceQuality", "targetQuality", "position", "revisions", "bonusBps", "rulesVersion"]);
+const tierUpgradeQuote = v => struct(v, ["fee", "successBps", "sourceTier", "targetTier", "quality", "position", "revisions", "rulesVersion"]);
 const tierUpgradeFee = (base, target, bps = 500) => ((BigInt(base)*BigInt(target)*BigInt(bps)+10000n*10n**16n-1n)/(10000n*10n**16n))*10n**16n;
 const tierRoll = (seed,id,p) => BigInt(keccak256(encodeAbiParameters(
   [{type:"uint256"},{type:"uint256"},{type:"uint256"}], [BigInt(seed),BigInt(id),29n]
@@ -523,7 +528,7 @@ export function validateInput(command, input) {
       raw(input.budget[k], `budget.${k}`);
     }
   }
-  for (const k of ["from", "to", "opponent", "account", "player", "marketAddress"])
+  for (const k of ["from", "to", "opponent", "account", "player", "marketAddress", "collector"])
     if (input[k] !== undefined) address(input[k], k);
   for (const k of ["asset"])
     if (input[k] !== undefined) {
@@ -563,6 +568,11 @@ export function validateInput(command, input) {
     creditQuantity: 256,
     expectedDay: 64,
     expectedRoundVersion: 32,
+    expectedConfigVersion: 32,
+    expectedFeePolicyVersion: 32,
+    expectedRulesVersion: 32,
+    expectedBonusBps: 16,
+    expectedSuccessBps: 16,
     expectedWorkNonce: 256,
     proofNonce: 256,
     startNonce: 256,
@@ -703,7 +713,7 @@ export function validateInput(command, input) {
       "INPUT",
       "roundId and quantity are required",
     );
-    const maxQuantity = 8n;
+    const maxQuantity = 20n;
     must(
       BigInt(input.quantity) >= 1n && BigInt(input.quantity) <= maxQuantity,
       "INPUT",
@@ -799,6 +809,7 @@ export function validateInput(command, input) {
     if (input[k] !== undefined)
       must(BigInt(input[k]) > 0n, "INPUT", `${k} must be positive`);
   if (input.maxSteps !== undefined) uint(input.maxSteps, "maxSteps");
+  if (input.maxKeeperFeeWei !== undefined) uint(input.maxKeeperFeeWei, "maxKeeperFeeWei");
   if (input.limit !== undefined)
     must(BigInt(input.limit) <= 50n, "INPUT", "limit must be 1..50");
   for (const [k, max] of [["maxTokens", 500n], ["maxSteps", 30n], ["topSets", 5n], ["topUpgrades", 20n], ["topReforges", 20n]])
@@ -967,6 +978,8 @@ export async function loadContext(input) {
     ["gateway", "nativeClaimable", 1],
     ["gateway", "totalNativeClaimable", 0],
     ["gateway", "claimNative", 1],
+    ["gateway", "setAdditionalCollectorAllowance", 2],
+    ["gateway", "additionalCollectorAllowance", 2],
     ["treasury", "gateway", 0],
     ["treasury", "mintNativeFeePolicy", 1],
     ["treasury", "routedNative", 1],
@@ -996,11 +1009,11 @@ export async function loadContext(input) {
     ["nft", "getToken", 1],
     ["nft", "externalLockApprovals", 2], ["nft", "setExternalLockApproval", 2], ["nft", "externalLockOf", 1], ["nft", "forceReleaseExternalLock", 1],
     ["reforge", "POSITIVE_FEE_MULTIPLIER_BPS", 0],
-    ["upgrade", "requestUpgrade", 3],
+    ["upgrade", "requestUpgrade", 5],
     ["upgrade", "quoteUpgrade", 1],
     ["upgrade", "finishUpgrade", 1],
     ["upgrade", "feeByQuality", 1],
-    ["upgrade", "requestTierUpgrade", 3],
+    ["upgrade", "requestTierUpgrade", 5],
     ["upgrade", "quoteTierUpgrade", 1],
     ["upgrade", "getTierRequest", 1],
     ["upgrade", "finishTierUpgrade", 1],
@@ -1045,15 +1058,12 @@ export async function loadContext(input) {
     guardEventFields.every(([name, type, indexed], i) => event.inputs[i].name === name &&
       event.inputs[i].type === type && Boolean(event.inputs[i].indexed) === indexed)),
     "ABI", "Stale ABI: controllerGuard.ControllerProposalSet event");
-  if (deployment.wheel != null) must(abis.wheel?.some((f) => f.type === "event" && f.name === "DrawRewardCalculated" && f.inputs.length === 6),
-    "ABI", "Stale ABI: wheel.DrawRewardCalculated event");
-  if (deployment.wheel != null) for (const name of ["DrawRewardDelivered", "DrawRewardDeferred"])
-    must(abis.wheel.some((f) => f.type === "event" && f.name === name), "ABI", `Stale ABI: wheel.${name} event`);
   for (const [name, n] of [["requestMerge", 3], ["finishMerge", 1], ["previewMergeRange", 1], ["getRequest", 1]])
     must(abis.fusion.some((f) => f.type === "function" && f.name === name && f.inputs.length === n), "ABI", `Stale random fusion ABI: ${name}/${n}`);
   if (deployment.wheel !== undefined && deployment.wheel !== null)
     for (const [name, n] of [
-      ["spin", 1],
+      ["spin", 3],
+      ["spinBatch", 4],
       ["finishSpin", 1],
       ["getRequest", 1],
       ["minStake", 0],
@@ -1066,11 +1076,6 @@ export async function loadContext(input) {
       ["requestFeePolicyVersion", 1],
       ["currentWheelFeePolicy", 0],
       ["tableAt", 1],
-      ["drawRewardTermsAt", 1],
-      ["previewDrawRewardAt", 3],
-      ["drawRewardInfo", 1],
-      ["drawRewardInfos", 1],
-      ["retryDrawReward", 1],
       ["preview", 1],
       ["table", 0],
       ["feeBps", 0],
@@ -1278,12 +1283,9 @@ export async function loadContext(input) {
       ["tasks", "taskCount", 0], ["tasks", "extraTask", 1], ["tasks", "taskStatus", 3]])
       must(abis[key]?.some((f) => f.type === "function" && f.name === name && f.inputs.length === n),
         "ABI", `Stale task ABI: ${key}.${name}/${n}`);
-    if (ctx.wheel) must(abis.tasks.some((f) => f.type === "event" && f.name === "WheelDrawCreditsGranted" && f.inputs.length === 5),
-      "ABI", "Stale ABI: tasks.WheelDrawCreditsGranted event");
     links.push(["mint", "tasks", "tasks"], ["tasks", "mint", "mint"], ["tasks", "nft", "nft"]);
   }
   if (ctx.wheel) {
-    must(ctx.tasks, "DEPLOYMENT", "Wheel draw rewards require the bound DailyTasks module");
     must(ctx.wheelStatistics, "DEPLOYMENT", "Wheel requires its statistics contract");
     for (const [key, name] of [["wheel", "statistics"], ["wheelStatistics", "wheel"], ["wheelStatistics", "bigWins"],
       ["wheelStatistics", "recentWins"], ["wheelStatistics", "hitCounts"]])
@@ -1656,23 +1658,6 @@ export async function work(ctx, input) {
 
 const WAD = 10n ** 18n;
 const PPB = 1_000_000_000n;
-const WHEEL_DRAW_DOMAIN = keccak256(stringToHex("CELERY_WHEEL_DRAW_REWARD_V1"));
-const wheelRewardTerms = (v) => struct(v, ["rewardBps", "celeryPerDraw", "minStakeExclusive", "minGrossInclusive", "maxGrossInclusive", "minPoolInclusive"]);
-const wheelRewardPreview = (v) => struct(v, ["gross", "celeryPayout", "nominalCelery", "celeryPerDraw", "eligible"]);
-// The nominal portion is withheld for every eligible result, including a miss;
-// the bonus draw is stochastic and uses the request's saved configuration.
-export function wheelDrawReward({ stake, gross, pool, rewardBps, celeryPerDraw, minStakeExclusive, minGrossInclusive, maxGrossInclusive, minPoolInclusive, seed, requestId }) {
-  stake = BigInt(stake); gross = BigInt(gross); pool = BigInt(pool); celeryPerDraw = BigInt(celeryPerDraw);
-  const eligible = pool >= BigInt(minPoolInclusive) && stake > BigInt(minStakeExclusive) && gross >= BigInt(minGrossInclusive) && gross <= BigInt(maxGrossInclusive);
-  const nominal = eligible ? gross * BigInt(rewardBps) / 10000n : 0n;
-  if (!eligible || nominal === 0n) return { eligible, nominal, quantity: 0n, celeryPayout: gross };
-  must(celeryPerDraw > 0n, "WHEEL_CONFIG", "Draw reward reference value must be positive");
-  const q = nominal / celeryPerDraw, remainder = nominal % celeryPerDraw;
-  const threshold = remainder * MAX / celeryPerDraw;
-  const sample = BigInt(keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }, { type: "uint256" }],
-    [WHEEL_DRAW_DOMAIN, BigInt(seed), BigInt(requestId)])));
-  return { eligible, nominal, quantity: q + (sample < threshold ? 1n : 0n), celeryPayout: gross - nominal };
-}
 // claimNative measured at ~41k gas; the fallback is rounded up like the web UI. A claim below twice its gas cost is small.
 const CLAIM_GAS_FALLBACK = 45_000n;
 const SMALL_CLAIM_FACTOR = 2n;
@@ -1687,7 +1672,8 @@ const REQUEST_EVENTS = {
 };
 async function wheelOverview(ctx) {
   const r = (n, a = []) => ctx.read("wheel", n, a);
-  const [pool, escrowed, phi, maxBet, minStake, targetPool, feeBps, policy, gammaBps, sweepBps, maxMult100, tbl, hook, activationThreshold, isOpen, drawRewardMinPool, statisticsProgress] =
+  const configVersion = await r("configVersion");
+  const [pool, escrowed, phi, maxBet, minStake, targetPool, feeBps, policy, gammaBps, sweepBps, maxMult100, tbl, hook, activationThreshold, isOpen, statisticsProgress] =
     await Promise.all([
       r("pool"),
       r("escrowed"),
@@ -1704,9 +1690,9 @@ async function wheelOverview(ctx) {
       r("actionHook").catch(() => null),
       ctx.abis.wheel.some((f) => f.type === "function" && f.name === "activationThreshold") ? r("activationThreshold") : 0n,
       ctx.abis.wheel.some((f) => f.type === "function" && f.name === "isOpen") ? r("isOpen") : true,
-      r("drawRewardMinPool").catch(() => null),
       Promise.all([r("totalSpins"), r("statisticsProcessed"), ctx.read("wheelStatistics", "wheel")]).catch(() => null),
     ]);
+  must(BigInt(await r("configVersion")) === BigInt(configVersion), "STATE_CHANGED", "Wheel terms changed while loading; inspect again");
   const mult100 = [...tbl[0]].map(Number),
     cum = [...tbl[1]].map(BigInt),
     probPpb = cum.map((c, i) => c - (i ? cum[i - 1] : 0n));
@@ -1716,13 +1702,13 @@ async function wheelOverview(ctx) {
     && BigInt(statisticsProgress[0]) >= BigInt(statisticsProgress[1]);
   return {
     address: ctx.wheel,
+    configVersion,
     pool: money(ctx, "celery", pool),
     escrowed: money(ctx, "celery", escrowed),
     minStake: money(ctx, "celery", minStake),
     maxBet: money(ctx, "celery", maxBet),
     targetPool: money(ctx, "celery", targetPool),
     activationThreshold: money(ctx, "celery", activationThreshold),
-    drawRewardMinPool: drawRewardMinPool == null ? null : money(ctx, "celery", drawRewardMinPool),
     isOpen,
     statistics: { address: ctx.wheelStatistics, available: statisticsAvailable,
       pending: statisticsAvailable ? BigInt(statisticsProgress[0]) - BigInt(statisticsProgress[1]) : null },
@@ -1980,7 +1966,7 @@ export async function inspect(ctx, input) {
       allowance,
       remaining: shared.remaining,
       extraDrawCredits: { bought: drawCredits[0], remaining: drawCredits[1], consumed: creditsConsumed, expiresAt: (BigInt(day) + 1n) * 86400n,
-        note: "Remaining credits combine CELERY purchases and Wheel rewards; bought counts purchases only." },
+        note: "Remaining credits combine CELERY purchases and claimed invitation rewards; bought counts purchases only." },
       tasks: accountTasks,
       extra,
       extraAllowance,
@@ -2119,8 +2105,6 @@ export async function inspect(ctx, input) {
       ids.map(async (id) => ({
         requestId: String(id),
         ...(await ctx.read(module, "getRequest", [BigInt(id)])),
-        ...(module === "wheel" ? { drawReward: struct(await ctx.read("wheel", "drawRewardInfo", [BigInt(id)]),
-          ["quantity", "creditedDay", "pending", "delivered"]) } : {}),
       })),
     );
     for (const row of result[key]) if ([1, 2].includes(Number(row.status))) row.blockProgress = await progressFor(row.requestId);
@@ -3089,6 +3073,17 @@ export async function prepare(ctx, input) {
       }
       break;
     }
+    case "setAdditionalCollectorAllowance": {
+      const collector = address(input.collector, "collector");
+      const amount = BigInt(input.amountUnits);
+      const current = BigInt(await ctx.read("gateway", "additionalCollectorAllowance", [ctx.from, collector]));
+      const source = BigInt(await ctx.read("gameplayRegistry", "extraSourceOf", [collector]));
+      must(amount === 0n || source !== 0n, "COLLECTOR_UNAVAILABLE", "The additional module is not currently registered");
+      details.approval = { collector, source, currentUnits: current, amountUnits: amount,
+        note: "This is a separate per-module CEL spending budget. Zero revokes it; the Gateway ERC-20 allowance is managed separately." };
+      if (current !== amount) add("gateway", "setAdditionalCollectorAllowance", [collector, amount]);
+      break;
+    }
     case "approveNft": {
       await owned(id, false);
       add("nft", "approve", [
@@ -3148,7 +3143,7 @@ export async function prepare(ctx, input) {
       details.drawCredits = { day, quantity, bought, remaining, fee: money(ctx, "celery", fee),
         feePolicy: { version, burnBps, wheelBps, burned: money(ctx, "celery", burn),
           wheel: money(ctx, "celery", wheel), treasury: money(ctx, "celery", fee - burn - wheel) },
-        note: "All remaining credits include purchases and Wheel rewards. Bought counts purchases only. Credits expire at the next 00:00 UTC; every draw costs BNB and batches are at most eight." };
+        note: "All remaining credits include purchases and claimed invitation rewards. Bought counts purchases only. Credits expire at the next 00:00 UTC; every draw costs BNB and batches are at most twenty." };
       await gatewayApproval(fee);
       add("mint", "buyDrawCredits", [quantity, BigInt(day), maximum]);
       break;
@@ -3200,7 +3195,7 @@ export async function prepare(ctx, input) {
         Number(input.quantity) <=
           Math.min(details.quota.roundRemaining, details.quota.dailyRemaining) + Number(credits[1]),
         "MINT_QUOTA",
-        "Quantity exceeds available task slots plus extra credits; claim tasks, buy credits or earn Wheel rewards",
+        "Quantity exceeds available task slots plus extra credits; claim tasks, buy credits or claim invitation rewards",
         details.quota,
       );
       const q = mintQuote(await ctx.read("mint", "quoteMint", [ctx.from, Number(input.roundId), Number(input.quantity)]));
@@ -3250,17 +3245,6 @@ export async function prepare(ctx, input) {
       ], "main", ctx.addresses.mint, value);
       break;
     }
-    case "retryDrawReward": {
-      must(ctx.wheel && ctx.tasks, "WHEEL_UNAVAILABLE", "This deployment has no Wheel draw rewards");
-      const reqId = BigInt(input.requestId);
-      const [req, raw] = await Promise.all([ctx.read("wheel", "getRequest", [reqId]), ctx.read("wheel", "drawRewardInfo", [reqId])]);
-      const reward = struct(raw, ["quantity", "creditedDay", "pending", "delivered"]);
-      must(Number(req.status) === 3 && reward.pending && BigInt(reward.quantity) > 0n, "REQUEST_STATE", "No deferred draw reward remains for this request");
-      details.drawReward = { requestId: reqId, buyer: req.buyer, ...reward,
-        note: "Anyone can retry. The original player receives the draws on the UTC day of the first successful delivery." };
-      add("wheel", "retryDrawReward", [reqId]);
-      break;
-    }
     case "spin":
     case "spinBatch": {
       must(ctx.wheel, "WHEEL_UNAVAILABLE", "This deployment has no CelWheel");
@@ -3268,7 +3252,7 @@ export async function prepare(ctx, input) {
       const count = op === "spinBatch" ? BigInt(input.count) : 1n;
       const totalStake = stake * count;
       must(totalStake <= MAX, "INPUT", "Total stake exceeds uint256");
-      if (op === "spinBatch") must(ctx.abis.wheel.some((f) => f.type === "function" && f.name === "spinBatch" && f.inputs.length === 2), "ABI", "This wheel ABI does not support batch spins");
+      if (op === "spinBatch") must(ctx.abis.wheel.some((f) => f.type === "function" && f.name === "spinBatch" && f.inputs.length === 4), "ABI", "This wheel ABI does not support protected batch spins");
       const w = await wheelOverview(ctx);
       must(w.isOpen, "WHEEL_WARMING_UP", "The wheel opens automatically when its pool reaches the activation threshold", { pool: w.pool, activationThreshold: w.activationThreshold });
       must(stake >= BigInt(w._raw.minStake), "STAKE_TOO_SMALL", "stakeUnits is below the wheel minimum stake", { minStake: w._raw.minStake });
@@ -3278,18 +3262,25 @@ export async function prepare(ctx, input) {
       const minBase = BigInt(input.minBaseRewardUnits ?? baseReward);
       must(baseReward >= minBase, "WHEEL_POOL_CHANGED", "The prize pool shrank: the reward of a 1x hit is below minBaseRewardUnits; inspect and re-decide, do not relax silently");
       reprepareInput.minBaseRewardUnits = String(minBase);
+      const version = await ctx.read("wheel", "configVersion");
+      must(BigInt(version) === BigInt(w.configVersion), "STATE_CHANGED", "Wheel terms changed while preparing; inspect and decide again");
       const preview = await ctx.read("wheel", "preview", [stake]);
-      const probs = [...preview[1]].map(BigInt), version = await ctx.read("wheel", "configVersion");
-      const rewardPreviews = await Promise.all([...preview[0]].map(async (m) => wheelRewardPreview(
-        await ctx.read("wheel", "previewDrawRewardAt", [version, stake, m]))));
-      const payouts = rewardPreviews.map((p) => BigInt(p.celeryPayout));
+      const probs = [...preview[1]].map(BigInt);
+      const policyVersion = w.feePolicy.version;
+      const payouts = [...preview[2]].map(BigInt);
       const expectedPayout = payouts.reduce((a, v, i) => a + v * probs[i], 0n) / PPB;
-      const expectedNominal = rewardPreviews.reduce((a, v, i) => a + BigInt(v.nominalCelery) * probs[i], 0n) / PPB;
-      const expectedDrawsWad = rewardPreviews.reduce((a, v, i) => a +
-        (BigInt(v.celeryPerDraw) ? BigInt(v.nominalCelery) * WAD * probs[i] / BigInt(v.celeryPerDraw) : 0n), 0n) / PPB;
       const fee = (stake * BigInt(w._raw.feeBps) + 9999n) / 10000n;
       const burned = fee * BigInt(w._raw.burnBps) / 10000n, retained = fee * BigInt(w._raw.wheelBps) / 10000n;
+      const [latestVersion, latestPolicy] = await Promise.all([
+        ctx.read("wheel", "configVersion"), ctx.read("wheel", "currentWheelFeePolicy"),
+      ]);
+      must(BigInt(latestVersion) === BigInt(version) && BigInt(latestPolicy[0]) === BigInt(policyVersion),
+        "STATE_CHANGED", "Wheel terms changed while preparing; inspect and decide again");
+      pin("expectedConfigVersion", version);
+      pin("expectedFeePolicyVersion", policyVersion);
       details.wheel = {
+        configVersion: version,
+        feePolicyVersion: policyVersion,
         stake: money(ctx, "celery", stake),
         count: Number(count),
         totalStake: money(ctx, "celery", totalStake),
@@ -3300,19 +3291,15 @@ export async function prepare(ctx, input) {
         settlementWheelRetained: money(ctx, "celery", retained),
         settlementTreasury: money(ctx, "celery", fee - burned - retained),
         expectedPayout: money(ctx, "celery", expectedPayout),
-        expectedPayoutMeaning: "Expected CELERY paid per spin; excludes the stochastic extra draw reward.",
-        expectedDrawsPerSpin: formatUnits(expectedDrawsWad, 18),
-        expectedDrawRewardReference: money(ctx, "celery", expectedNominal),
+        expectedPayoutMeaning: "Expected CELERY paid per spin at the current pool; actual settlement uses the live pool.",
         expectedNetUnits: String(expectedPayout - stake),
         outcomes: [...preview[0]].map((m, i) => ({ multiplier: formatUnits(BigInt(m), 2), probabilityPpb: probs[i],
-          grossPayout: money(ctx, "celery", rewardPreviews[i].gross), payout: money(ctx, "celery", payouts[i]),
-          drawRewardEligible: rewardPreviews[i].eligible, nominalDrawReward: money(ctx, "celery", rewardPreviews[i].nominalCelery),
-          drawReferenceCelery: money(ctx, "celery", rewardPreviews[i].celeryPerDraw) })),
+          payout: money(ctx, "celery", payouts[i]) })),
         approvalTarget: "Celery Gateway",
         note: "Each spin settles in FIFO order using the pool at that settlement. Current-pool previews may change; no refund.",
       };
       await gatewayApproval(totalStake);
-      add("wheel", op, op === "spinBatch" ? [stake, count] : [stake]);
+      add("wheel", op, op === "spinBatch" ? [stake, count, Number(version), Number(policyVersion)] : [stake, Number(version), Number(policyVersion)]);
       break;
     }
     case "claimNative": {
@@ -3359,8 +3346,11 @@ export async function prepare(ctx, input) {
       must(Number(q.sourceTier)===Number(main.traits.setTier) && Number(q.targetTier)===Number(main.traits.setTier)+1
         && Number(q.quality)===Number(main.traits.quality) && Number(q.position)===Number(main.traits.position)
         && Number(q.successBps)===successBps && successBps>=0 && successBps<=10000
+        && Number(q.rulesVersion)===Number(version) && Number(version)>0
         && BigInt(q.fee)===tierUpgradeFee(main.traits.baseValue,q.targetTier,tierFeeBps),"QUOTE","Tier-upgrade quote does not match the main card and published terms");
       pin("expectedRevisions",q.revisions);
+      pin("expectedSuccessBps", q.successBps);
+      pin("expectedRulesVersion", q.rulesVersion);
       const maximum=capFee(BigInt(q.fee),"maxFeeUnits");
       const beforeBattle = tokenBattleStats(main);
       const growthRange = growthBounds.map(step => tierBattleStats(main.traits.genes, Number(q.targetTier), beforeBattle.multipliersBps.map(m => m + step), savedBattleOffsets(main)));
@@ -3368,7 +3358,7 @@ export async function prepare(ctx, input) {
         battleBefore:beforeBattle,battleOnSuccess:{minimum:growthRange[0],maximum:growthRange[1],independentRolls:true,stepRangeBps:growthBounds},
         note:"Main survives both outcomes. The queue automatically settles the fixed future-block result; both materials and the fee are consumed. No refund."};
       await gatewayApproval(BigInt(q.fee));
-      add("upgrade","requestTierUpgrade",[ids,q.revisions.map(BigInt),maximum]);
+      add("upgrade","requestTierUpgrade",[ids,q.revisions.map(BigInt),maximum,Number(q.successBps),Number(q.rulesVersion)]);
       break;
     }
     case "requestUpgrade": {
@@ -3388,7 +3378,15 @@ export async function prepare(ctx, input) {
         "Upgrade needs three distinct owned unlocked NFTs of the same quality below the maximum and the same position",
       );
       const q = upgradeQuote(await ctx.read("upgrade", "quoteUpgrade", [ids]));
+      const version = await ctx.read("rules", "configVersion");
+      const bonus = Number(q.sourceQuality) < 3 ? ctx.upgradeOutcomes[Number(q.sourceQuality)]?.[Number(q.sourceQuality) + 2] : 0;
+      must(Number(q.sourceQuality) === Number(first.traits.quality) && Number(q.position) === Number(first.traits.position)
+        && Number(q.targetQuality) === Number(q.sourceQuality) + 1 && Number(q.bonusBps) === bonus
+        && Number(q.rulesVersion) === Number(version) && Number(version) > 0,
+      "QUOTE", "Upgrade quote does not match the cards and published terms");
       pin("expectedRevisions", q.revisions);
+      pin("expectedBonusBps", q.bonusBps);
+      pin("expectedRulesVersion", q.rulesVersion);
       const maximum = capFee(BigInt(q.fee), "maxFeeUnits");
       details.upgrade = {
         ...q,
@@ -3403,7 +3401,7 @@ export async function prepare(ctx, input) {
         note: "Three inputs and fee are locked; the queue settles the fixed future-block result automatically. No refund.",
       };
       await gatewayApproval(BigInt(q.fee));
-      add("upgrade", "requestUpgrade", [ids, q.revisions.map(BigInt), maximum]);
+      add("upgrade", "requestUpgrade", [ids, q.revisions.map(BigInt), maximum, Number(q.bonusBps), Number(q.rulesVersion)]);
       break;
     }
     case "recycle": {
@@ -3475,6 +3473,7 @@ export async function prepare(ctx, input) {
       expiry();
       details.token = n;
       details.settlement = await fee(input.asset, BigInt(input.priceUnits));
+      const maximum = capFee(BigInt(details.settlement.fee.amountUnits));
       if (input.asset === "bnb") details.nativeFeePolicy = await currentNativeFee(1, details.settlement.fee.amountUnits);
       details.authorization = "The listing authorizes this exact sale until it expires or is cancelled; revoking an NFT approval does not cancel it.";
       add("market", "listWithMaxFee", [
@@ -3482,7 +3481,7 @@ export async function prepare(ctx, input) {
         marketAsset(ctx, input.asset),
         BigInt(input.priceUnits),
         BigInt(input.expiry),
-        BigInt(details.settlement.fee.amountUnits),
+        maximum,
       ]);
       break;
     }
@@ -3564,6 +3563,7 @@ export async function prepare(ctx, input) {
       expiry();
       details.token = n;
       details.settlement = await fee(input.asset, BigInt(input.priceUnits));
+      const maximum = capFee(BigInt(details.settlement.fee.amountUnits));
       if (input.asset === "bnb") details.nativeFeePolicy = await currentNativeFee(1, details.settlement.fee.amountUnits);
       if (input.asset === "celery") await gatewayApproval(BigInt(input.priceUnits));
       else await payApproval("bnb", ctx.addresses.market, BigInt(input.priceUnits));
@@ -3573,7 +3573,7 @@ export async function prepare(ctx, input) {
         BigInt(input.priceUnits),
         BigInt(input.expiry),
         BigInt(n.revision),
-        BigInt(details.settlement.fee.amountUnits),
+        maximum,
       ], "main", ctx.addresses.market, input.asset === "bnb" ? BigInt(input.priceUnits) : 0n);
       break;
     }
@@ -3708,6 +3708,22 @@ export async function prepare(ctx, input) {
     }
     default:
       throw new AgentError("INPUT", "Unsupported operation");
+  }
+  if (QUEUED_OPERATIONS.has(op)) {
+    const count = op === "requestMint" ? Number(input.quantity) : op === "spinBatch" ? Number(input.count) : 1;
+    const selector = toFunctionSelector(QUEUED_FINISH[op]);
+    const gasPrice = BigInt(await ctx.client.getGasPrice());
+    const fee = BigInt(await ctx.read("settlementQueue", "quoteSettlementFee", [selector, count, gasPrice]));
+    const maximum = capFee(fee, "maxKeeperFeeWei", (fee * 110n + 99n) / 100n);
+    const recipient = await ctx.read("settlementQueue", "keeperRecipient");
+    const main = steps.find((step) => step.role === "main" && step.method === op);
+    must(main, "SETTLEMENT_FEE", "The gameplay transaction is unavailable");
+    main.transaction.value = String(BigInt(main.transaction.value) + maximum);
+    main.bawPreviewArgv = bawPreviewArgv(ctx, main.transaction);
+    const balance = BigInt(await ctx.client.getBalance({ address: ctx.from, blockNumber: ctx.blockNumber }));
+    must(balance > BigInt(main.transaction.value), "INSUFFICIENT_BALANCE", "Insufficient BNB for gameplay, keeper prepayment and transaction gas");
+    details.keeperFee = { recipient, selector, count, gasPriceWei: String(gasPrice), quotedWei: String(fee), maxWei: String(maximum),
+      note: "Paid to the configured keeper in the request. The quote includes a buffer; unused max value returns immediately. The fee is not a later exact-gas refund." };
   }
   for (const s of steps) {
     if (s.dependsOn.length)
@@ -4165,10 +4181,10 @@ export async function receipt(ctx, input) {
   check("canonical-block", same(block.hash, r.blockHash));
   check("confirmations", confirmations >= BigInt(input.confirmations || 1));
   check("known-contract-and-call", key && call);
-  // Draws and native-market entry points may carry BNB; their exact amounts are checked with the operation effects below.
+  // Queued requests and native-market entries may carry BNB; operation effects check the payment.
   check(
     "zero-native-value",
-    (key === "mint" && call?.functionName === "requestMint")
+    (key && QUEUED_CONTRACT[call?.functionName] === key)
       || (key === "market" && ["buy", "makeOffer", "makeOfferWithMaxFee"].includes(call?.functionName) && same(call.args[1], zeroAddress))
       || (key === "market" && call?.functionName === "buyBatch" && same(call.args[0], zeroAddress))
       ? true
@@ -4348,48 +4364,31 @@ export async function receipt(ctx, input) {
       return { fee, version, terms };
     } catch (e) { if (historicalStateUnavailable(e)) throw e; return null; }
   };
-  const wheelRewardSettlement = async (id, req, paid, version, terms, wheelAmount, cfg, rawInfo) => {
-    const rewardEvent = find("wheel", "DrawRewardCalculated", (e) => eq(e.requestId, id) && eq(e.buyer, req.buyer));
-    if (!rewardEvent) return { verified: false };
-    const info = struct(rawInfo, ["quantity", "creditedDay", "pending", "delivered"]);
-    const gross = BigInt(paid.payout) + BigInt(rewardEvent.nominalCelery);
-    // Recover the exact pre-settlement pool from this settlement's accounting;
-    // an end-of-previous-block pool can be stale after other transactions.
-    const poolPre = BigInt(paid.pool) + BigInt(paid.swept) + BigInt(paid.payout) - (BigInt(req.stake) - BigInt(paid.fee) + BigInt(wheelAmount));
+  const wheelPayoutAccounting = (req, paid, terms, wheelAmount) => {
+    // Recover the pre-settlement pool from the event, including the retained fee.
+    const poolBefore = BigInt(paid.pool) + BigInt(paid.swept) + BigInt(paid.payout) -
+      (BigInt(req.stake) - BigInt(paid.fee) + BigInt(wheelAmount));
     const target = BigInt(terms[0]), gamma = BigInt(terms[4]);
-    if (poolPre < 0n || target === 0n) return { verified: false };
-    const calculated = wheelDrawReward({ ...cfg, stake: req.stake, gross, pool: poolPre, seed: req.seed, requestId: id });
-    const factor = poolPre * WAD / target < WAD ? poolPre * WAD / target : WAD;
+    if (poolBefore < 0n || target === 0n) return { verified: false };
+    const factor = poolBefore < target ? poolBefore * WAD / target : WAD;
     const uncapped = BigInt(req.stake) * BigInt(paid.mult100) * factor / (100n * WAD);
-    const cap = poolPre * gamma / 10000n, expectedGross = uncapped < cap ? uncapped : cap;
-    const granted = find("tasks", "WheelDrawCreditsGranted", (e) => eq(e.wheel, ctx.addresses.wheel) && eq(e.requestId, id) &&
-      eq(e.player, req.buyer) && eq(e.day, rewardEvent.creditedDay) && eq(e.quantity, rewardEvent.quantity));
-    const stateValid = calculated.quantity === 0n
-      ? !info.pending && !info.delivered && BigInt(info.creditedDay) === 0n && !rewardEvent.pending && BigInt(rewardEvent.creditedDay) === 0n
-      : rewardEvent.pending
-        ? BigInt(rewardEvent.creditedDay) === 0n && (info.pending || info.delivered)
-        : !!granted && !info.pending && info.delivered && eq(info.creditedDay, rewardEvent.creditedDay);
-    const preSweep = poolPre + BigInt(req.stake) - BigInt(paid.fee) + BigInt(wheelAmount) - BigInt(paid.payout);
+    const cap = poolBefore * gamma / 10000n, expectedPayout = uncapped < cap ? uncapped : cap;
+    const preSweep = poolBefore + BigInt(req.stake) - BigInt(paid.fee) + BigInt(wheelAmount) - BigInt(paid.payout);
     const ceiling = target * BigInt(terms[5]) / 10000n;
     const expectedSweep = BigInt(terms[5]) === 0n || preSweep <= ceiling ? 0n : preSweep - ceiling;
     return { verified: preSweep >= 0n && eq(expectedSweep, paid.swept) && eq(preSweep - expectedSweep, paid.pool) &&
-      eq(gross, expectedGross) && eq(calculated.nominal, rewardEvent.nominalCelery) &&
-      eq(calculated.celeryPayout, paid.payout) && eq(calculated.quantity, rewardEvent.quantity) && eq(info.quantity, calculated.quantity) && stateValid,
-      configVersion: version, poolBefore: poolPre, gross, celeryPayout: paid.payout, nominalCelery: calculated.nominal,
-      quantity: calculated.quantity, pending: info.pending, delivered: info.delivered, creditedDay: info.creditedDay,
-      note: "Extra draws expire at the end of their credited UTC day and still require BNB; deferred awards can be retried." };
+      eq(expectedPayout, paid.payout), poolBefore, expectedPayout };
   };
   const wheelConfigs = new Map();
   const wheelConfigAt = (version) => {
     const key = String(version);
     if (!wheelConfigs.has(key)) wheelConfigs.set(key, Promise.all([
       ctx.read("wheel", "wheelTermsAt", [version], ctx.addresses.wheel, r.blockNumber),
-      ctx.read("wheel", "drawRewardTermsAt", [version], ctx.addresses.wheel, r.blockNumber),
       ctx.read("wheel", "tableAt", [version], ctx.addresses.wheel, r.blockNumber),
     ]));
     return wheelConfigs.get(key);
   };
-  const verifyWheelSettlement = async (id, req, bulkInfo) => {
+  const verifyWheelSettlement = async (id, req) => {
     const spinEvents = events.filter((e) => e.contract === "wheel" && e.eventName === "SpinSettled" && eq(e.args.requestId, id));
     if (spinEvents.length !== 1) return { verified: false };
     const paidEvent = spinEvents[0], paid = paidEvent.args;
@@ -4397,7 +4396,7 @@ export async function receipt(ctx, input) {
       ctx.read("wheel", "requestConfigVersion", [id], ctx.addresses.wheel, r.blockNumber),
       ctx.read("wheel", "requestFeePolicyVersion", [id], ctx.addresses.wheel, r.blockNumber),
     ]);
-    const [terms, rawCfg, table] = await wheelConfigAt(configVersion);
+    const [terms, table] = await wheelConfigAt(configVersion);
     const values = [...table[0]], cumulative = [...table[1]];
     const roll = BigInt(req.seed) % PPB;
     const hit = cumulative.findIndex((value) => roll < BigInt(value));
@@ -4407,8 +4406,7 @@ export async function receipt(ctx, input) {
     const fee = (BigInt(req.stake) * BigInt(terms[3]) + 9999n) / 10000n;
     const split = await routed("wheel", id, fee, feeVersion);
     if (!split.verified) return { verified: false, split, configVersion, feeVersion };
-    const info = bulkInfo ?? await ctx.read("wheel", "drawRewardInfo", [id], ctx.addresses.wheel, r.blockNumber);
-    const reward = await wheelRewardSettlement(id, req, paid, configVersion, terms, split.wheelAmount, wheelRewardTerms(rawCfg), info);
+    const accounting = wheelPayoutAccounting(req, paid, terms, split.wheelAmount);
     // The payout is emitted before this request's distribution; a sweep is
     // emitted after it. Bound each to this spin so batch events cannot be reused.
     const distributionIndex = events.findIndex((e) => e.contract === "gateway" && e.eventName === "FeeDistributed" &&
@@ -4430,14 +4428,14 @@ export async function receipt(ctx, input) {
       !after.some((e) => e.contract === "gateway" && e.eventName === "FeeDistributed") &&
       Number(req.status) === 3 && eq(paid.buyer, req.buyer) && eq(paid.stake, req.stake) &&
       eq(paid.mult100, req.mult100) && eq(paid.mult100, values[hit]) && eq(paid.payout, req.payout) &&
-      eq(paid.fee, fee) && eq(paid.burned, split.burned) && reward.verified &&
+      eq(paid.fee, fee) && eq(paid.burned, split.burned) && accounting.verified &&
       flow(before, ctx.addresses.wheel, req.buyer) === BigInt(paid.payout) &&
       flow(after, ctx.addresses.wheel, ctx.addresses.gateway) === swept &&
       flow(after, ctx.addresses.gateway, ctx.addresses.treasury) === swept &&
       sweepRecords.length === (swept > 0n ? 1 : 0) && sweepRoutes.length === (swept > 0n ? 1 : 0) &&
       (!ctx.addresses.vault || (swept === 0n ? sweepForwards.length === 0 :
         sweepForwards.length === 1 && flow(after, ctx.addresses.treasury, sweepForwards[0].args.vault) === swept));
-    return { verified, configVersion, feePolicyVersion: feeVersion, fee: split, reward };
+    return { verified, configVersion, feePolicyVersion: feeVersion, fee: split, accounting };
   };
   // Direct and queued reforge settlements share the same event, fee and NFT checks.
   // A queue batch supplies only the events for this job, never another job's logs.
@@ -4849,8 +4847,11 @@ export async function receipt(ctx, input) {
           Number(req.position) < 8 &&
           eq(e.buyer, req.buyer);
         if (fn === "requestUpgrade") {
+          const savedBonus = await ctx.read("upgrade", "requestDoubleUpgradeBps", [e.requestId], ctx.addresses.upgrade, r.blockNumber);
+          const savedRulesVersion = await ctx.read("upgrade", "requestRulesVersion", [e.requestId], ctx.addresses.upgrade, r.blockNumber);
           effects =
             validRequest &&
+            eq(a[3], sourceQuality < 3 ? savedBonus : 0) && eq(a[4], savedRulesVersion) &&
             eq(req.buyer, tx.from) &&
             eq(e.fee, req.fee) &&
             eq(e.sourceQuality, req.sourceQuality) &&
@@ -4976,6 +4977,7 @@ export async function receipt(ctx, input) {
           && (!rolled || Boolean(req.succeeded)===tierRoll(req.seed,e.requestId,p));
         if(requesting) {
           effects=valid && Number(req.status)===1 && eq(req.buyer,tx.from) && eq(e.fee,fee)
+            && eq(a[3],p) && eq(a[4],rulesVersion)
             && eq(e.quality,req.quality) && eq(e.sourceTier,source) && eq(e.targetTier,target)
             && eq(e.position,req.position) && eq(e.successBps,p)
             && req.tokenIds.every((id,i)=>eq(id,a[0][i]) && BigInt(req.lockedRevisions[i])===BigInt(a[1][i])+1n
@@ -5221,14 +5223,11 @@ export async function receipt(ctx, input) {
         eq(completed[i].args.consumer, ctx.addresses.wheel)) && new Set(ids.map(String)).size === ids.length;
       const results = [];
       if (validPrefix) {
-        const [requests, infos] = await Promise.all([
-          ctx.read("wheel", "getRequests", [ids], ctx.addresses.wheel, r.blockNumber),
-          ctx.read("wheel", "drawRewardInfos", [ids], ctx.addresses.wheel, r.blockNumber),
-        ]);
-        if (requests.length === ids.length && infos.length === ids.length) {
+        const requests = await ctx.read("wheel", "getRequests", [ids], ctx.addresses.wheel, r.blockNumber);
+        if (requests.length === ids.length) {
           // Queue batches are bounded by the contract to 32; process serially.
           for (const [i, id] of ids.entries()) {
-            const result = await verifyWheelSettlement(id, requests[i], infos[i]);
+            const result = await verifyWheelSettlement(id, requests[i]);
             const paidIndex = events.findIndex((x) => x.contract === "wheel" && x.eventName === "SpinSettled" && eq(x.args.requestId, id));
             results.push({ requestId: id, ...result, verified: result.verified && paidIndex >= 0 && paidIndex < events.indexOf(completed[i]) });
           }
@@ -5322,6 +5321,11 @@ export async function receipt(ctx, input) {
         );
       nativeClaim = { payer: tx.from, to: a[0], amountWei: before, claimableAfterWei: after };
     }
+    if (key === "gateway" && fn === "setAdditionalCollectorAllowance") {
+      const remaining = await ctx.read("gateway", "additionalCollectorAllowance", [tx.from, a[0]], ctx.addresses.gateway, r.blockNumber);
+      effects = eq(remaining, a[1]) && has("gateway", "AdditionalCollectorAllowanceSet", (e) =>
+        eq(e.payer, tx.from) && eq(e.collector, a[0]) && eq(e.amount, a[1]));
+    }
     if (key === "gateway" && fn === "claimNative") {
       const [before, after] = await Promise.all([r.blockNumber - 1n, r.blockNumber].map((at) =>
         ctx.read("gateway", "nativeClaimable", [tx.from], ctx.addresses.gateway, at)));
@@ -5330,20 +5334,23 @@ export async function receipt(ctx, input) {
       gatewayNativeClaim = { recipient: tx.from, to: a[0], amountWei: before, claimableAfterWei: after,
         note: "Block-level balance checks may mark a valid claim unverified if this recipient's Gateway balance changed elsewhere in the same block." };
     }
-    if (key === "wheel" && ["spin", "spinBatch", "finishSpin", "retryDrawReward"].includes(fn)) {
+    if (key === "wheel" && ["spin", "spinBatch", "finishSpin"].includes(fn)) {
       const wheel = ctx.addresses.wheel;
       const readW = (name, args = []) => ctx.read("wheel", name, args, wheel, r.blockNumber);
       if (fn === "spin") {
         const e = find("wheel", "SpinRequested", (e) => eq(e.buyer, tx.from) && eq(e.stake, a[0]));
         if (e) {
-          const [req, feeVersion] = await Promise.all([readW("getRequest", [e.requestId]), readW("requestFeePolicyVersion", [e.requestId])]);
+          const [req, configVersion, feeVersion] = await Promise.all([
+            readW("getRequest", [e.requestId]), readW("requestConfigVersion", [e.requestId]),
+            readW("requestFeePolicyVersion", [e.requestId]),
+          ]);
           effects =
             eq(req.buyer, tx.from) &&
             eq(req.stake, a[0]) &&
-            BigInt(feeVersion) > 0n &&
+            eq(configVersion, a[1]) && eq(feeVersion, a[2]) &&
             [1, 2, 3].includes(Number(req.status)) &&
             gatewayCeleryPayment(wheel, tx.from, a[0]);
-          wheelResult = { operation: "spin", requestId: e.requestId, stake: a[0], status: Number(req.status), feePolicyVersion: feeVersion,
+          wheelResult = { operation: "spin", requestId: e.requestId, stake: a[0], status: Number(req.status), configVersion, feePolicyVersion: feeVersion,
             note: "This receipt verifies the request; a later settlement has its own receipt." };
           if (effects && has("wheel", "SpinSettled", (x) => eq(x.requestId, e.requestId))) {
             const settled = await verifyWheelSettlement(e.requestId, req);
@@ -5355,9 +5362,12 @@ export async function receipt(ctx, input) {
         const e = find("wheel", "SpinBatchRequested", (x) => eq(x.buyer, tx.from) && eq(x.stake, a[0]));
         if (e && Number(a[1]) >= 2 && Number(a[1]) <= 100 && Array.isArray(e.requestIds) && e.requestIds.length === Number(a[1]) &&
             new Set(e.requestIds.map(String)).size === e.requestIds.length) {
-          const [requests, feeVersion] = await Promise.all([readW("getRequests", [e.requestIds]), readW("requestFeePolicyVersion", [e.requestIds[0]])]);
+          const [requests, configVersion, feeVersion] = await Promise.all([
+            readW("getRequests", [e.requestIds]), readW("requestConfigVersion", [e.requestIds[0]]),
+            readW("requestFeePolicyVersion", [e.requestIds[0]]),
+          ]);
           effects = requests.length === e.requestIds.length && gatewayCeleryPayment(wheel, tx.from, BigInt(a[0]) * BigInt(a[1])) &&
-            BigInt(feeVersion) > 0n &&
+            eq(configVersion, a[2]) && eq(feeVersion, a[3]) &&
             requests.every((req, i) => eq(req.buyer, tx.from) && eq(req.stake, a[0]) && [1, 2, 3].includes(Number(req.status)) &&
               has("wheel", "SpinRequested", (x) => eq(x.requestId, e.requestIds[i]) && eq(x.buyer, tx.from) && eq(x.stake, a[0])));
           const paid = events.filter((x) => x.contract === "wheel" && x.eventName === "SpinSettled");
@@ -5366,20 +5376,18 @@ export async function receipt(ctx, input) {
             const paidIds = paid.map((x) => x.args.requestId);
             effects = new Set(paidIds.map(String)).size === paidIds.length && paidIds.every((id) => e.requestIds.some((x) => eq(x, id)));
             if (effects) {
-              const infos = await readW("drawRewardInfos", [paidIds]);
-              effects = infos.length === paidIds.length;
               // Bounded to the contract's 100-spin maximum. Reuse immutable
               // config/policy reads; never issue 100 parallel RPC requests.
               if (effects) for (const [i, id] of paidIds.entries()) {
                 const index = e.requestIds.findIndex((x) => eq(x, id));
-                const result = await verifyWheelSettlement(id, requests[index], infos[i]);
+                const result = await verifyWheelSettlement(id, requests[index]);
                 settled.push({ requestId: id, ...result });
                 effects = effects && result.verified && eq(result.feePolicyVersion, feeVersion);
               }
             }
           }
           wheelResult = { operation: "spinBatch", requestIds: e.requestIds, stake: a[0], count: Number(a[1]), statuses: requests.map((req) => Number(req.status)),
-            feePolicyVersion: feeVersion, ...(paid.length ? { settlements: settled } : { note: "This receipt verifies the request; each future settlement has its own receipt." }) };
+            configVersion, feePolicyVersion: feeVersion, ...(paid.length ? { settlements: settled } : { note: "This receipt verifies the request; each future settlement has its own receipt." }) };
         }
       } else if (fn === "finishSpin") {
         const e = find("wheel", "SpinSettled", (e) => eq(e.requestId, a[0]));
@@ -5400,22 +5408,11 @@ export async function receipt(ctx, input) {
             burned: e.burned,
             swept: e.swept,
             poolAfter: e.pool,
-            drawReward: settlement.reward,
+            poolBefore: settlement.accounting?.poolBefore,
             feePolicyVersion: settlement.feePolicyVersion,
             feeDistribution: settlement.fee,
           };
         }
-      } else if (fn === "retryDrawReward") {
-        const [req, raw] = await Promise.all([readW("getRequest", [a[0]]), readW("drawRewardInfo", [a[0]])]);
-        const info = struct(raw, ["quantity", "creditedDay", "pending", "delivered"]);
-        const delivered = find("wheel", "DrawRewardDelivered", (e) => eq(e.requestId, a[0]) && eq(e.buyer, req.buyer) && eq(e.quantity, info.quantity));
-        const deferred = find("wheel", "DrawRewardDeferred", (e) => eq(e.requestId, a[0]) && eq(e.buyer, req.buyer) && eq(e.quantity, info.quantity));
-        const granted = delivered && has("tasks", "WheelDrawCreditsGranted", (e) => eq(e.wheel, wheel) && eq(e.requestId, a[0]) &&
-          eq(e.player, req.buyer) && eq(e.day, delivered.day) && eq(e.quantity, info.quantity));
-        effects = Number(req.status) === 3 && BigInt(info.quantity) > 0n && (delivered
-          ? !info.pending && info.delivered && eq(info.creditedDay, delivered.day) && (delivered.credited === false || granted)
-          : !!deferred && (info.pending || info.delivered));
-        wheelResult = { operation: "retryDrawReward", requestId: a[0], buyer: req.buyer, ...info, deliverySucceeded: !!delivered };
       }
     }
     if (key === "vault" && fn === "withdraw")
@@ -5436,6 +5433,18 @@ export async function receipt(ctx, input) {
       wheelResult = { operation: "queueSettlement", requested: Array.isArray(a[1]) ? a[1].length : 0,
         completed: completed.length, settlements: completed.map((x) => ({ requestId: x.args.requestId, verified: false,
           reason: historicalStateProblem.code })), note: historicalStateProblem.message };
+    }
+  }
+  if (r.status === "success" && QUEUED_CONTRACT[fn] === key) {
+    const count = fn === "requestMint" || fn === "spinBatch" ? Number(a[1]) : 1;
+    const payments = events.filter((e) => e.contract === "settlementQueue" && e.eventName === "GasFeePaid");
+    const paid = payments[0]?.args;
+    effects = effects && payments.length === 1 && same(paid.payer, tx.from) && !same(paid.recipient, zeroAddress)
+      && same(paid.selector, toFunctionSelector(QUEUED_FINISH[fn])) && Number(paid.count) === count
+      && BigInt(paid.amount) <= BigInt(tx.value);
+    if (effects && fn === "requestMint") {
+      const requested = events.find((e) => e.contract === "mint" && e.eventName === "MintRequested" && same(e.args.buyer, tx.from));
+      effects = !!requested && BigInt(requested.args.fee) + BigInt(paid.amount) <= BigInt(tx.value);
     }
   }
   check("operation-events-and-asset-effects", effects);
@@ -6125,8 +6134,8 @@ export async function plan(ctx, input) {
   ]);
   // Every candidate is dry-run through `prepare` on the same snapshot; only simulated-passable actions are recommended.
   const propose = async (kind, operation, fields, reason, cost = {}) => {
-    const native = BigInt(cost.native ?? 0),
-      celery = BigInt(cost.celery ?? 0);
+    let native = BigInt(cost.native ?? 0);
+    const celery = BigInt(cost.celery ?? 0);
     const skip = (code, why, extra = {}) => skipped.push({ operation, kind, code, reason: why, ...extra });
     if (native > left.native) return skip("BUDGET_NATIVE", "Worst-case native cost exceeds the remaining budget", { nativeWeiNeeded: native, nativeWeiLeft: left.native });
     if (celery > left.celery) return skip("BUDGET_CELERY", "CELERY cost exceeds the remaining budget", { celeryUnitsNeeded: celery, celeryUnitsLeft: left.celery });
@@ -6142,9 +6151,11 @@ export async function plan(ctx, input) {
     const first = prepared.steps[0];
     if (!first || first.simulation.status === "failed")
       return skip(first?.simulation.error?.code ?? "ALREADY_SATISFIED", first?.simulation.error?.message ?? "Nothing to do");
+    native += BigInt(prepared.details.keeperFee?.maxWei ?? 0);
+    if (native > left.native) return skip("BUDGET_NATIVE", "Gameplay and keeper prepayment exceed the remaining budget", { nativeWeiNeeded: native, nativeWeiLeft: left.native });
     left.native -= native;
     left.celery -= celery;
-    const authorizedInput = ARENA_OPERATIONS.has(operation) ? prepared.reprepareInput : prepareInput;
+    const authorizedInput = ARENA_OPERATIONS.has(operation) || QUEUED_OPERATIONS.has(operation) ? prepared.reprepareInput : prepareInput;
     actions.push({
       priority: actions.length + 1,
       kind,
@@ -6221,7 +6232,7 @@ export async function plan(ctx, input) {
         `A complete same-quality set exists (${fusionSet.qualityName}, estimated user output ${fusionSet.onChain.userOutput.formatted} CELERY): free to request, burns the eight cards`);
     else skipped.push({ operation: "requestMerge", kind: "fusion", code: fusionSet.onChainUnavailable?.code ?? "PREVIEW_FAILED", reason: fusionSet.onChainUnavailable?.message ?? "Fusion preview unavailable" });
   }
-  // Task slots and extra credits from purchases or Wheel rewards are shared across packs; every draw pays BNB.
+  // Task slots and extra credits from purchases or claimed invitation rewards are shared across packs; every draw pays BNB.
   const round = await pickRound(ctx, input.roundId);
   if (!round) skipped.push({ operation: "requestMint", kind: "draw", code: "ROUND_UNAVAILABLE", reason: "No active round with supply and wallet quota left" });
   else {
@@ -6233,15 +6244,19 @@ export async function plan(ctx, input) {
     const extra = struct(extraState, ["occupied", "settled"]);
     const dailyLeft = sharedDrawQuota(allowance, extraAllowance, state.occupiedMask, extra.occupied).remaining;
     const credits = ctx.tasks ? await ctx.read("tasks", "drawCredits", [ctx.from, day]) : [0n, 0n];
-    const maxOrdinary = Math.min(Math.min(round.walletLeft, dailyLeft) + Number(credits[1]), round.supplyLeft, 8);
-    if (maxOrdinary < 1) skipped.push({ operation: "requestMint", kind: "draw", code: "NO_DRAW_SLOTS", reason: "No task slots or extra credits available; claim tasks, buy credits or earn Wheel rewards", dailyLeft });
+    const maxOrdinary = Math.min(Math.min(round.walletLeft, dailyLeft) + Number(credits[1]), round.supplyLeft, 20);
+    if (maxOrdinary < 1) skipped.push({ operation: "requestMint", kind: "draw", code: "NO_DRAW_SLOTS", reason: "No task slots or extra credits available; claim tasks, buy credits or claim invitation rewards", dailyLeft });
     else {
       let chosen = null;
       for (let q = maxOrdinary; q >= 1 && !chosen; q--) {
         try {
           const quote = mintQuote(await ctx.read("mint", "quoteMint", [ctx.from, round.id, q]));
           const worst = (BigInt(quote.fee) * 102n) / 100n;
-          if (worst <= left.native) chosen = { q, worst, fee: BigInt(quote.fee) };
+          ctx.gasPricePromise ??= ctx.client.getGasPrice();
+          const price = BigInt(await ctx.gasPricePromise);
+          const keeper = BigInt(await ctx.read("settlementQueue", "quoteSettlementFee", [toFunctionSelector(QUEUED_FINISH.requestMint), q, price]));
+          const keeperMax = (keeper * 110n + 99n) / 100n;
+          if (worst + keeperMax <= left.native) chosen = { q, worst, fee: BigInt(quote.fee) };
         } catch (e) {
           skipped.push({ operation: "requestMint", kind: "draw", code: errorInfo(e).code, reason: errorInfo(e).message });
           break;
@@ -6270,9 +6285,9 @@ export async function plan(ctx, input) {
     if (!ctx.wheel) skipped.push({ operation: "spin", kind: "wheel", code: "WHEEL_UNAVAILABLE", reason: "This deployment has no CelWheel" });
     else
       await propose("wheel", "spin", { stakeUnits: String(input.wheelStakeUnits) },
-        "Explicitly requested wheel stake (negative expected value: the stake is a bet, not income)", { celery: BigInt(input.wheelStakeUnits) });
+        "Explicitly requested wheel stake (outcomes vary and the stake can lose)", { celery: BigInt(input.wheelStakeUnits) });
   } else if (ctx.wheel)
-    skipped.push({ operation: "spin", kind: "wheel", code: "NOT_REQUESTED", reason: "The wheel is negative expected value and is never suggested unless wheelStakeUnits is passed" });
+    skipped.push({ operation: "spin", kind: "wheel", code: "NOT_REQUESTED", reason: "Wheel spins are never suggested unless wheelStakeUnits is passed; payouts vary with the pool" });
   const spent = { native: requested.maxNativeWei - left.native, celery: requested.maxCeleryUnits - left.celery };
   return {
     ...env(ctx),
@@ -6283,7 +6298,7 @@ export async function plan(ctx, input) {
       requested,
       plannedWorstCase: { maxNativeWei: spent.native, maxCeleryUnits: spent.celery },
       remaining: { maxNativeWei: left.native, maxCeleryUnits: left.celery },
-      note: "Worst-case spend of the recommended actions (BNB at quote+2%, CELERY exact); gas is not included. Default budget is zero: only free actions are suggested",
+      note: "Worst-case spend of the recommended actions includes the keeper prepayment and BNB draw quote+2%; the request transaction's own gas is extra. Default budget is zero: only free actions are suggested",
     },
     actions,
     skipped,
@@ -6402,7 +6417,6 @@ export const HELP = {
   output:
     "One JSON result; ok means command completion, not transaction success. Receipt success requires verified=true.",
   feeRouting: "Celery Gateway receives gameplay CEL and BNB. User liabilities remain in GameTreasury escrow or Market; each settled protocol share moves into the separately owned TreasuryVault. The wheel's own fee share stays in its pool; Gateway recipient claims remain separate from user refunds.",
-  wheelDrawRewards: "For a qualifying wheel result, nominal CEL becomes a chance of extra draws using the saved policy. Extra draws expire at 00:00 UTC on the credited day and still cost BNB. A deferred grant can be retried.",
   commands: {
     inspect: {
       optional: [
@@ -6503,11 +6517,12 @@ export const HELP = {
     "Money inputs are raw decimal strings for the selected asset; timestamps are Unix seconds; native value is a raw wei string copied from the prepared transaction (nonzero for BNB draws)",
     "Preserve reprepareInput after every cancellation or approval prerequisite",
     "Production chain56: use a user-controlled wallet and confirm transactions. Binance Agentic Wallet uses official baw preflight and real preview->execute; local31337 uses separate test signers only",
-    "Draws pay oracle-priced BNB. Extra credits can be bought in CELERY or earned as Wheel rewards; both expire at the next UTC midnight. Bought counts purchases only. Freeze day/version/nonce/proof and fee caps. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
+    "Draws pay oracle-priced BNB. Extra credits can be bought in CELERY or claimed from invitations; both expire at the next UTC midnight. Bought counts purchases only. Freeze day/version/nonce/proof and fee caps. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
+    "Every queued gameplay request prepays an estimated BNB keeper fee. The configured keeper receives it immediately; unused maximum value returns at once, but the fee is not adjusted to actual later gas. Reprepare keeps the maxKeeperFeeWei cap.",
     "Task IDs: 0 self-attested check-in, 1 settled base draw, 2 hold at least five NFTs, 3 completed fusion, 4 three settled reforges, 5 self-attested Twitter share, 6 settled upgrade, 7 three distinct successful market listings, 8 five settled wheel spins. Each spin in a batch counts; same-card repeat listings do not. Claiming 5 declares sharing; the chain does not verify an external post.",
     "A TaskProgressFailed event means a completed action did not record its daily task progress. No task retry or compensation is provided; a transaction can succeed despite the missed task.",
     "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event; never add Twitter or other self-attested claims without explicit user authorization.",
-    "Daily base, task, Agent ID and extra draw quotas are configurable. Read the on-chain allowance and task status; each round may cap lower and each draw batch is at most eight.",
+    "Daily base, task, Agent ID and extra draw quotas are configurable. Read the on-chain allowance and task status; each round may cap lower and each draw batch is at most twenty.",
     "Unified reforge protects selected fields and rerolls every remaining field; positiveOnly affects unprotected affixes. Extra protected items are charged with a configurable growth multiplier.",
     "Upgrade consumes three distinct owned unlocked NFTs of identical quality and position. Pin revisions and max fee. queued-block locks them and settles automatically after the fixed future block; no refund. Read the current quality odds; output T is capped at5.",
     "Tier upgrade locks the main and two matching materials and the fee. queued-block settles automatically with no refund. Success raises T and battle stats; failure keeps main. Both outcomes consume materials and fee. Pin revisions and fee.",

@@ -13,7 +13,9 @@ This document describes the repository's current **candidate** contracts and que
 
 Anyone can record the target hash directly while it remains in the EVM's 256-block window. If that window is missed, a caller can prove the same original hash using authenticated historical block headers, subject to historical RPC availability and gas. No caller can submit a different seed to replace it. A keeper pays its own gas and normally processes ready requests in batches; its availability is not guaranteed.
 
-Every draw costs BNB and uses shared task slots or extra credits from CELERY purchases and Wheel rewards, with one shared daily BNB discount sequence. Both types of extra credit expire at the next UTC midnight after delivery, but a draw submitted before midnight still settles afterward. Wheel rewards never increase the CELERY purchase-price tier. Prices, pack holding thresholds, task eligibility and remaining supply are checked at submission; a request covers at most eight cards. Check the actual quote before signing. Once a draw is minted, its current owner can recycle the unlocked card at the early rate during its saved trade-lock window and the later rate afterwards; a transferred card remains eligible. Cards without a draw window use the later rate immediately. Recycling consumes the NFT, is not a refund of the draw payment, and excludes affixes. Both rates are adjustable and must be quoted.
+The built-in games read their current random source from the shared upgrade manager. If the manager is unavailable or has not been bound, new requests and settlement cannot proceed; they do not silently switch back to an earlier source. After a governed source replacement, historical requests remain queryable through the recorded predecessor chain.
+
+Every draw costs BNB and uses shared task slots or extra credits from CELERY purchases and claimed invitation rewards, with one shared daily BNB discount sequence. Both types of extra credit expire at the next UTC midnight after delivery, but a draw submitted before midnight still settles afterward. Invitation rewards never increase the CELERY purchase-price tier. Prices, pack holding thresholds, task eligibility and remaining supply are checked at submission; a request covers at most twenty cards. Check the actual quote before signing. Once a draw is minted, its current owner can recycle the unlocked card at the early rate during its saved trade-lock window and the later rate afterwards; a transferred card remains eligible. Cards without a draw window use the later rate immediately. Recycling consumes the NFT, is not a refund of the draw payment, and excludes affixes. Both rates are adjustable and must be quoted.
 
 ## How a result is computed
 
@@ -54,16 +56,28 @@ T6–T10 are not initial draw outcomes. Card quality, T tag and affix quality ar
 
 Candidate values are configuration examples, not guarantees of outcomes or earnings. Read the exact round, deployed rules and live quote. The candidate wheel defaults to a 5,000 CEL target and a separate 10,000 CEL first-opening threshold and a 0.1 CEL minimum; actual deployment parameters can differ.
 
-The initial wheel stake fee is 5%, rounded up; the Celery Gateway source-5 split initially allocates that fee 0% to burn, 0% to wheel retention and 100% to Treasury. The Treasury owner can adjust the wheel fee and Gateway split independently. Each single spin or batch fixes the wheel configuration and source-5 policy versions at submission; use `requestConfigVersion(id)`, `requestFeePolicyVersion(id)` and `feePolicyAt(5,version)` to inspect the saved terms. Actual burn is determined by the saved Gateway fee split. A retained wheel share remains in the wheel and creates no deferred Gateway reserve. BNB draw and market fees pass through Treasury and Gateway; their initial recipient share is 0% and the protocol share is 100%. The owner can set a secondary recipient for new requests or orders; each retains its saved native fee policy.
+The initial wheel stake fee is 5% of the submitted stake, rounded up and included in that stake; the payout multiplier uses the full stake; the Celery Gateway source-5 split initially allocates that fee 0% to burn, 0% to wheel retention and 100% to Treasury. The Treasury owner can adjust the wheel fee and Gateway split independently. Each single spin or batch fixes the wheel configuration and source-5 policy versions at submission; use `requestConfigVersion(id)`, `requestFeePolicyVersion(id)` and `feePolicyAt(5,version)` to inspect the saved terms. Actual burn is determined by the saved Gateway fee split. A retained wheel share remains in the wheel and creates no deferred Gateway reserve. BNB draw and market fees pass through Treasury and Gateway; their initial recipient share is 0% and the protocol share is 100%. The owner can set a secondary recipient for new requests or orders; each retains its saved native fee policy.
 
 The reference wheel table below is **not evidence that a wheel is deployed**. Its weights are from `protocol/config/wheel.json`; actual deployment parameters may differ. Multipliers apply before the live-pool scale and cap described above.
 
 | Multiplier | Reference probability |
 | ---: | ---: |
-| 0.5× | 41.3933672% |
-| 0.8× | 24.1073990% |
-| 1× | 28.9288298% |
-| 2× | 4.0669237% |
+| 0× | 0.2% |
+| 0.1× | 0.7% |
+| 0.2× | 1% |
+| 0.3× | 1.3% |
+| 0.4× | 1.8% |
+| 0.5× | 17.6853705% |
+| 0.6× | 5% |
+| 0.7× | 5.0000001% |
+| 0.8× | 9% |
+| 0.9× | 5% |
+| 1× | 11.24% |
+| 1.1× | 24% |
+| 1.2× | 5.0746294% |
+| 1.5× | 5% |
+| 1.8× | 3% |
+| 2× | 3.4965197% |
 | 3× | 0.8267695% |
 | 5× | 0.4133847% |
 | 10× | 0.1653539% |
@@ -73,15 +87,9 @@ The reference wheel table below is **not evidence that a wheel is deployed**. It
 | 300× | 0.0020669% |
 | 1,000× | 0.0008268% |
 
-## Wheel mystery reward
+## Wheel settlement
 
-The wheel is initially predeployed in warm-up and opens the first time its pool reaches 10,000 CEL; after opening it stays open even if the pool falls. Each spin uses its saved configuration and its own live settlement pool. First calculate `gross = min(floor(stake × multiplier × phi), floor(pool × gammaBps / 10000))`, where `phi = min(1, pool / targetPool)`. Only when the live settlement pool is at least 100,000 CEL, that single stake is strictly greater than 50 CEL, **and** `gross` is between 300 and 500 CEL inclusive does the default mystery reward apply. Its nominal share is `floor(gross × 1000 / 10000)`, paid in CEL as `gross - nominal`; otherwise the full gross is CEL. An eligible result wins one credit with probability nominal / 800 CEL, or 3.75%–6.25% before integer rounding. The credit is not CEL, expires at the next UTC midnight after delivery and still needs BNB to draw. The 800 CEL reference corresponds to the current eighth–twelfth purchased-credit price; earlier tiers cost less. The pool and stake thresholds, gross window, share and reference are adjustable for future spins, so inspect `requestConfigVersion(id)` and `drawRewardTermsAt(version)`.
-
-To independently replay, take the request's saved seed and ID. The domain is `keccak256(utf8("CELERY_WHEEL_DRAW_REWARD_V1"))`; compute `sample = uint256(keccak256(abi.encode(bytes32 domain, uint256 seed, uint256 requestId)))`. Divide nominal by the reference into quotient and remainder; add one if `sample < floor(remainder × (2**256 − 1) / reference)`. Current configuration validation makes the quantity at most one. `DrawRewardCalculated` is emitted for every settled spin, including zero outcomes. Compare it with `drawRewardInfo(id)` or bounded `drawRewardInfos(ids)`. A failed task grant remains pending; anyone may call `retryDrawReward(id)`. The first successful delivery credits that UTC day; an already credited replay does not extend expiry. A failed grant does not cancel the spin or its CEL payout.
-
-To recover a pending award from an older spin, use its saved request ID: `celery_inspect` with `wheelRequestIds: ["123"]` returns the spin and `wheelRequests[0].drawReward`, including `pending`, `delivered`, `quantity` and `creditedDay`. If pending, use `celery_prepare` with `operation: "retryDrawReward"` and `input: {from: <wallet>, requestId: "123"}`; the transaction sends the credit to the original player, even if another wallet pays gas. Verify the receipt and inspect again: a retry can remain pending. On the website, **Your spin → Find an older mystery reward** offers the same single-ID lookup and retry. No complete history scan is required.
-
-The settlement event permits reconstruction of gross as actual CEL plus nominal; independently proving the live pre-settlement pool requires replaying earlier same-block changes. At the current 1000× maximum multiplier and 50% pool cap, `maxBet = pool / 2000`: a 5,000 CEL pool permits 2.5 CEL per spin, while a pool strictly above 100,000 CEL is required before a stake greater than 50 CEL is possible. An independently saved minimum pool is checked at settlement: a decline below it still settles the spin, but pays the full gross in CEL without a mystery draw. The chance also depends on which discrete multiplier lands in the gross window; eligible stake alone does not guarantee a possible qualifying result.
+The wheel is predeployed in warm-up and opens the first time its pool reaches 10,000 CEL; after opening it stays open even if the pool falls. Each spin uses its saved configuration and the live settlement pool. The CEL payout is `min(floor(stake × multiplier × phi), floor(pool × gammaBps / 10000))`, where `phi = min(1, pool / targetPool)`. At the current 1,000× maximum multiplier and 50% pool cap, `maxBet = pool / 2000`: a 5,000 CEL pool permits 2.5 CEL per spin. The stake fee is included in the stake, and the multiplier uses the full stake.
 
 ## What can and cannot be influenced
 

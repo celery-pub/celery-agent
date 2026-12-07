@@ -28,15 +28,15 @@
     "extraAllowance": "A contribution of 4 base plus 4 after the configured number of claimed tasks (default 7). This combines into a default maximum of 20 shared paid draws.",
     "occupiedMask": "First 12 physical shared task slots, pending + settled; every draw pays BNB.",
     "settledMask": "All slot bits for a successful draw settle together when the queue mints its cards.",
-    "roundAttempts": "(roundId,buyer,day): occupied free/task slots only; purchased and wheel-awarded credits bypass the free-slot cap but not stock or the per-request limit.",
+    "roundAttempts": "(roundId,buyer,day): occupied free/task slots only; purchased and invitation credits bypass the free-slot cap but not stock or the per-request limit.",
     "reserved": "round.minted + round pending including ready requests",
     "workNonce": "increases on successful request admission, never rolls back for later refund",
     "batchClaims": "claimTasks accepts an explicit unique set of IDs and freezes expectedDay. All claims revert together on a stale day, ineligible task or hook failure; receipt requires every matching event. Self-attested tasks require explicit user authorization.",
     "taskEligibility": "inspect.account.tasks eligible means unclaimed and meeting the on-chain task conditions for the current UTC day. It does not evaluate action pauses, hooks, gas or the truth of a self-attested external action.",
     "taskProgress": "Base draw records task 1 on completion only when settled on the original request day. Fusion/Reforge/Upgrade completions record tasks 3/4/6 on completion day.",
-    "extraDayState": "The remaining eight physical task slots use a uint8 occupied/settled mask. Purchased and wheel-awarded credits use a separate shared balance. Queued draws have no refund.",
+    "extraDayState": "The remaining eight physical task slots use a uint8 occupied/settled mask. Purchased and invitation credits use a separate shared balance. Queued draws have no refund.",
     "agentIdTask": "Reserved ID39; on-chain Agent ID verified at claim, two additional shared slots for the UTC day. A claimed bonus survives a later registry outage.",
-    "extraCredits": "Purchased CEL credits and wheel rewards share an extra balance, expire next UTC midnight after successful issue, do not carry over, and still require BNB. Wheel rewards do not raise the purchase-price tier.",
+    "extraCredits": "Purchased CEL credits and claimed invitation rewards share an extra balance, expire next UTC midnight after successful issue, do not carry over, and still require BNB. Invitation rewards do not raise the purchase-price tier.",
     "thresholdPolicy": "GameRules schedules holder, reforge, listings, spins and bonus thresholds for the next UTC day; today is unchanged.",
     "taskThresholds": "Holder, reforge, listing, spin and task bonus targets come from GameRules.taskThresholds(day). Owner changes start the next UTC day and do not alter current-day progress."
   },
@@ -142,17 +142,16 @@
       ]
     ],
     "approval": "When needed, request unlimited CELERY approval to Celery Gateway, with wallet confirmation; it can be revoked.",
-    "settlement": "gross=min(stake*m*phi, gamma*pool), phi=min(1,pool/targetPool). Default: if stake >50 CEL and gross in [300,500] CEL, nominal=floor(gross*10%) and actual CEL payout=gross-nominal; one draw credit wins with probability nominal/800 CEL. Otherwise actual CEL payout=gross. Initial stake fee is 5% to Treasury and no burn.",
-    "feePolicy": "Single spins and batches save the wheel configuration and Celery Gateway source-5 policy versions at submission. Initial source-5 split of the fee is 0% burn / 0% wheel retention / 100% Treasury. The stake fee and split can be adjusted independently for new requests; actual burn uses the saved Gateway fee policy. A retained share stays in Wheel and does not create a Gateway reserve; failed funding from sources 0–4 is separately reserved and retryable.",
+    "settlement": "payout=min(stake*m*phi, gamma*pool), phi=min(1,pool/targetPool). Payout is CEL. The initial stake fee is 5% to Treasury and no burn.",
+    "feePolicy": "Single spins and batches must carry the wheel configuration and Celery Gateway source-5 policy versions the user confirmed; the contract rejects a change before inclusion and saves those versions at submission. Initial source-5 split of the fee is 0% burn / 0% wheel retention / 100% Treasury. The stake fee and split can be adjusted independently for new requests; actual burn uses the saved Gateway fee policy. A retained share stays in Wheel and does not create a Gateway reserve; failed funding from sources 0–4 is separately reserved and retryable.",
     "hooks": "spin and spinBatch use entry hooks; queue settlement does not.",
     "ready": "The original fixed block determines the result; FIFO settlement uses the pool at settlement.",
-    "plan": "For queued-block verify the spin request, then inspect eventual settlement; no cancel/refund.",
-    "drawReward": "Saved configVersion fixes threshold, inclusive gross window, share and reference. drawRewardInfo/Infos expose quantity, credited day, pending and delivered; anyone can retry a pending grant, first successful UTC day receives the credit, duplicate success does not extend it. Credit expires at UTC midnight and still requires BNB."
+    "plan": "For queued-block verify the spin request, then inspect eventual settlement; no cancel/refund."
   },
   "mechanicsVersion": 4,
   "upgrade": {
     "inputs": "Three distinct owned unlocked same-quality/same-position NFTs. Highest quality4 cannot upgrade.",
-    "request": "Locks all three original NFTs with unique keys and revisions; approve or reuse CELERY allowance to Celery Gateway. No input burns or task6 progress yet.",
+    "request": "Locks all three original NFTs with unique keys and revisions; pin the quoted effective bonus rate and Rules version. Changed terms require a fresh review. Approve or reuse CELERY allowance to Celery Gateway. No input burns or task6 progress yet.",
     "finish": "The keeper triggers finish after the fixed target hash is available; it burns three inputs, mints one same-position NFT, settles the fee and records task 6.",
     "refund": "Queued requests cannot refund.",
     "fees": "Initial feeByQuality0..3 is configurable by Treasury owner; initial fee hash is not the live fee table or a mechanics fingerprint. Each request saves its quote and Celery Gateway policy.",
@@ -228,7 +227,7 @@
     "task": "Both settled outcomes record task6.",
     "issuance": "No CELERY payout. Existing set multipliers unchanged.",
     "requestGetter": "upgrade.getTierRequest(requestId)",
-    "request": "requestTierUpgrade locks main first and two materials. Pin all three revisions and exact quote fee; approve or reuse CELERY allowance to Celery Gateway.",
+    "request": "requestTierUpgrade locks main first and two materials. Pin all three revisions, success rate, Rules version and fee cap; changed terms require a fresh review. Approve or reuse CELERY allowance to Celery Gateway.",
     "randomness": "domain29: keccak256(abi.encode(seed,requestId,uint256(29))) %10000 < successBps",
     "finish": "finishTierUpgrade settles either ready result; verified=true means effects verified. Read tierUpgradeSettlement.outcome: upgraded or failed-main-kept.",
     "discovery": "Pass tierUpgradeRequestIds to inspect/plan/queue; automatic discovery uses TierUpgradeRequested events on the existing Upgrade address.",
@@ -277,5 +276,5 @@
     "claim": "Unclaimed credits accumulate across days; claim all at once. The credited balance expires at UTC midnight and draws still require BNB.",
     "upgrade": "The Mint owner proposes a GameInvites implementation, waits seven days and upgrades after both settlement queues and NFT locks drain. Its state contains permanent relationships, qualification deduplication and pending rewards."
   },
-  "taskProgressFailure": "A TaskProgressFailed event identifies the player and task when a notification fails. The gameplay action remains complete; missed daily task progress is not retried or compensated. A wheel draw-credit prize is separate and retains retryDrawReward."
+  "taskProgressFailure": "A TaskProgressFailed event identifies the player and task when a notification fails. The gameplay action remains complete; missed daily task progress is not retried or compensated."
 }

@@ -1,7 +1,7 @@
 {
   "algorithm": "sha256",
   "files": {
-    "agent.mjs": "34ad2a40e3f25da9b48599441510709a0ac2ac13c887cc2fc1c952d4730908f2",
+    "agent.mjs": "7b716d61cf1679cdd50f9bb4576124c9707dc65407e23393eab7e0d1817e37b8",
     "package.json": "185c75f8e80779c9090b476405071f24fd33ba51337d7f9c910426ffba2d0dde",
     "mcp-server.mjs": "c4d6c308a7bd38c11e3d4821d3f2cf2a1b4a603405ef63d5535eb9a83cf95d9f"
   },
