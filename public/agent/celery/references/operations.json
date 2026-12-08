@@ -569,7 +569,7 @@
   "deadlines": "Unix seconds; listing and offer expiry must be in the future.",
   "hooksAndReverts": {
     "celeryTransfers": "CELERY is a plain ERC20: transfer/transferFrom/approve work between any wallets (no protocol-path whitelist; TransferRestricted no longer exists). The owner may set an optional transferHook (setTransferHook, lockable with lockTransferHook, default none) that is called only for real transfers (never mint/burn). If a CELERY transfer, market settlement or wheel payout reverts unexpectedly, treat a hook as a possible cause. BlacklistHook blocks outgoing/incoming CELERY for blacklisted accounts. Protected contracts cannot be blacklisted; protected senders still check recipients. NFT transfers and mint/burn are outside this blacklist.",
-    "actionHooks": "Owner/admin-set, lockable, default-none hooks guard ENTRY points only: GameMarket listWithMaxFee/buy/buyBatch/makeOfferWithMaxFee/acceptOffer; GameNFT real transfers and reserveExternalLock; reserveGameplayLock has its own native pause flag; RandomFusion requestMerge/recycle; Reforge requestUnifiedReforge; Upgrade requestUpgrade/requestTierUpgrade; CelWheel spin/spinBatch; TreasuryVault withdraw (vault owner only); DailyMint requestMint/buyDrawCredits/claimTask (claimTasks checks the claimTask hook for each item); GameInvites registerInviteCode; Arena createChallenge/acceptChallenge and ArenaSeason donate.",
+    "actionHooks": "Owner/admin-set, lockable, default-none hooks guard ENTRY points only: GameMarket listWithMaxFee/buy/buyBatch/makeOfferWithMaxFee/acceptOffer; GameNFT real transfers and reserveExternalLock; reserveGameplayLock has its own native pause flag; RandomFusion requestMerge/recycle; Reforge requestUnifiedReforge; Upgrade requestUpgrade/requestTierUpgrade; CelWheel spin/spinBatch; DailyMint requestMint/buyDrawCredits/claimTask (claimTasks checks the claimTask hook for each item); GameInvites registerInviteCode; Arena createChallenge/acceptChallenge and ArenaSeason donate.",
     "actionPauses": "Each supported entry selector has an independently administered default-off native pause flag; ActionPaused identifies a paused selector. claimTasks checks the claimTask pause for each item and has no independent selector pause. Invite registration pause does not pause draws. NFT transfer pauses can affect market settlement. Functions with several entry selectors require each relevant selector to be checked.",
     "exitsNeverHooked": "Claims, market and experimental Arena cancels or refunds, queue completion, cancelListing/cancelOffer and claimNative, external-lock release and force release do not invoke action hooks. Production queue requests cannot be refunded. Normal ownership/state restrictions still apply; token-level transfer hooks can block funds moving. Arena/Season exits do not call ActionHook either, but CELERY payouts still observe the transfer blacklist.",
     "revertHandling": "If an entry pause or hook rejects an action, report it and re-inspect later; do not retry in a tight loop or route around it. Existing exits skip entry checks, but still inspect their state, ownership and any token-level transfer restriction.",
@@ -855,8 +855,7 @@
       "contract": "vault",
       "signature": "withdraw(address,address,uint256)",
       "notes": [
-        "TreasuryVault owner only; the client supports bnb and celery. The vault contract can also hold other tokens; inspect and manage those directly.",
-        "User escrow, deferred claims, market offer principal and Gateway reserves are held separately and are not available from the vault."
+        "The client supports BNB and CELERY for this operation. Check the asset, destination and amount before signing."
       ]
     },
     "acceptOwnership": {

@@ -32,7 +32,7 @@
     "SLIPPAGE": "Current quote fails a minimum; never lower it automatically",
     "EXPIRED": "Expired deadline; obtain new explicit intent, do not extend silently",
     "INSUFFICIENT_BALANCE": "Fund the correct asset in the user wallet; no Treasury direct recharge",
-    "WITHDRAWAL": "Only the Vault owner may withdraw its available selected-asset balance. User escrow and claims are in separate contracts.",
+    "WITHDRAWAL": "Check the selected asset, destination and amount before signing.",
     "NOT_ADMIN": "Use actual DailyMint/Treasury owner",
     "NOT_PENDING_OWNER": "Deployer/current owner must first nominate this address using the established two-step procedure; no forged acceptance",
     "APPROVAL_FAILED": "ERC20 approve returned false; stop",

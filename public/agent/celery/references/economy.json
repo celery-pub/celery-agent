@@ -360,15 +360,6 @@
     "market": "Initial standard fee is 5% of the sale price, temporarily discounted to 1% until the administrator ends the promotion. Each new listing or offer snapshots its fee and the Celery Gateway policy for its asset; CEL fees initially split equally between wheel and Treasury, while BNB fees initially go entirely to Treasury but can have a configurable recipient share. Seller receives price minus fee; buyer pays price."
   },
   "treasury": {
-    "withdrawable": "The current TreasuryVault holds protocol assets and its own owner may withdraw its actual selected-asset balance. Direct donations to the vault are part of that balance.",
-    "notWithdrawable": [
-      "pending/ready mint fee",
-      "pending/ready reforge fee",
-      "Market offer principal",
-      "input leftovers",
-      "unattributed donations to the user escrow contract",
-      "CEL earmarked for wheel funding in Celery Gateway reserves"
-    ],
     "assetsNeverNetAcrossCurrencies": true,
     "feeSources": [
       "Mint",
@@ -382,8 +373,7 @@
     ],
     "feeSourcesNote": "Treasury accounting source IDs differ from Celery Gateway policy source IDs; do not interchange them.",
     "referralBurn": "Fusion has no invitation commission or referral burn.",
-    "custody": "GameTreasury holds user escrow and pending claims; it forwards each settled protocol share to the vault in the same transaction and cannot withdraw user liabilities.",
-    "rotation": "The GameTreasury owner can select a compatible vault owned by the same admin. The old vault keeps its existing assets and owner; only future income follows the new destination."
+    "custody": "Pending game fees and claims are tracked separately from settled protocol income."
   },
   "gateway": {
     "gatewayCollection": "Celery Gateway is the upgradeable payment and fee-distribution contract. Supported CEL gameplay payments come from the player through Gateway; draw-credit fees are split directly, while Reforge/Upgrade escrow and Market principal reach their bound contracts. A stored market offer's principal is not collected again on acceptance. BNB draw and market principal also pass through Gateway; their saved fee policies apply separately.",
@@ -449,8 +439,7 @@
     "nativeClaims": "Gateway nativeClaimable(recipient) and totalNativeClaimable are separate from Treasury claimableNative for failed market payouts/refunds. The configured recipient can prepare claimGatewayNative to withdraw its whole Gateway balance; a failed transfer preserves the claim. Treasury claims use claimNative.",
     "other": "Treasury FeeSource.Other=7 is the accounting category for additional registered CEL gameplay sources. GameplayRegistry authorizes sources 6–255; each module must validate the player, amount, saved version and unique fee ID. Existing Treasury escrow authority remains fixed.",
     "snapshot": "Policies are separately versioned. CEL market orders and gameplay requests use their saved version; BNB draw escrow and BNB market orders save their own native version and recipient terms; wheel single and batch requests also save their wheel fee configuration. Routine parameter changes affect new requests only.",
-    "wheelReserves": "Source 5 wheel share stays in the wheel pool and creates no Gateway reserve. Failed wheel funding from sources 0–4 stays in source-isolated Gateway reserves and is permissionlessly retryable.",
-    "governance": "Treasury owner controls source policies and delayed UUPS upgrades; a malicious implementation can change historical policies or reserves."
+    "wheelReserves": "Source 5 wheel share stays in the wheel pool and creates no Gateway reserve. Failed wheel funding from sources 0–4 stays in source-isolated Gateway reserves and is permissionlessly retryable."
   },
   "scope": {
     "identity": "optional on-chain Agent ID task and badge, not proof of AI-only software",
