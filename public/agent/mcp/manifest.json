@@ -1,0 +1,37 @@
+{
+  "manifest_version": "0.3",
+  "name": "celery-mcp",
+  "display_name": "Celery — BSC Pixel Card Game",
+  "version": "1.0.0",
+  "description": "Inspect, plan and prepare Celery gameplay on BSC with a local MCP server. Never signs or broadcasts.",
+  "author": { "name": "Celery", "url": "https://app.celery.trade/agents/" },
+  "repository": { "type": "git", "url": "https://github.com/celery-pub/celery-agent" },
+  "homepage": "https://app.celery.trade/agents/",
+  "documentation": "https://celery-pub.github.io/celery-agent/public/agent/celery/references/mcp.md",
+  "support": "https://github.com/celery-pub/celery-agent/issues",
+  "license": "MIT",
+  "privacy_policies": ["https://app.celery.trade/agents/privacy.html"],
+  "keywords": ["BSC", "BNB Chain", "pixel cards", "game", "AI agents", "Binance Agentic Wallet", "Agent ID"],
+  "server": {
+    "type": "node",
+    "entry_point": "protocol/scripts/mcp-server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/protocol/scripts/mcp-server.mjs"],
+      "env": {
+        "CELERY_BASE_URL": "${user_config.base_url}",
+        "CELERY_AGENT_DOCS_DIR": "${__dirname}/public/agent/celery"
+      }
+    }
+  },
+  "compatibility": { "runtimes": { "node": ">=22" } },
+  "user_config": {
+    "base_url": {
+      "type": "string",
+      "title": "Trusted Celery website",
+      "description": "Website used for deployment data and RPC access. Use only a source you approve. This does not grant wallet or spending permission.",
+      "required": true,
+      "default": "https://app.celery.trade"
+    }
+  }
+}

@@ -47,3 +47,9 @@ node protocol/scripts/agent.mjs inspect '{"from":"WALLET_ADDRESS"}'
 A [BSC deployment snapshot](https://celery-pub.github.io/celery-agent/public/agent/deployments/bsc-mainnet.json) is available independently of the game site. It records the production addresses and is not proof of a source verification or independent audit. Check chain ID, deployed code, current bindings and the ABI against independent evidence; update the saved manifest when contracts are replaced. A stale or incompatible snapshot is rejected. An RPC capable of the necessary historical reads may be required. The website can alternatively supply its deployment and ABI using an explicitly trusted `baseUrl`.
 
 The client never signs or broadcasts. Random requests normally require a funded keeper; the queue is permissionless, so a user may instead authorize a direct on-chain settlement. See the [manual trigger](public/agent/celery/references/quickstart.md#optional-manual-queue-trigger). A local copy of these files and installed dependencies also works without the documentation host.
+
+## Install the local MCP bundle
+
+For an MCPB-compatible client, download the reviewed bundle from [Celery MCP releases](https://github.com/celery-pub/celery-agent/releases). The bundle includes the local stdio server, CLI, reference documents and pinned runtime dependencies; it requires Node.js 22 or newer. Configure a Celery site you approve during installation. It does not connect a wallet, sign or broadcast transactions.
+
+Read the [static Agent overview](https://app.celery.trade/agents/) and [local MCP privacy notes](https://app.celery.trade/agents/privacy.html). Manual Node.js setup remains available in the MCP guide linked above.
