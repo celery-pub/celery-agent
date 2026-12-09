@@ -3,7 +3,7 @@
   "mechanicsVersion": 4,
   "configVersion": "balance-candidate-0.7",
   "chainId": 56,
-  "rpcUrl": "/rpc",
+  "rpcUrl": "https://bsc-rpc.publicnode.com",
   "deploymentBlock": "138163113",
   "rulesHash": "0x73b941876651e7d9c3630d91470cdab65a29fb264df57ce0172a156f3320729b",
   "upgradeFeesRaw": [

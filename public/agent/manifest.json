@@ -170,7 +170,7 @@
   },
   "randomness": "queued-block commits each request to a fixed future block. A funded keeper or any user can trigger settlement for the original player; wheel jobs are FIFO and other jobs may settle independently; direct finishes, refunds and rerolls are unavailable. Validators can influence the hash; a blocked wheel head, keeper or historical RPC outage can delay settlement. The experimental arena uses a separate randomness source.",
   "transport": {
-    "relativeRPC": "Resolve deployment.rpcUrl against baseUrl origin; /rpc remains same-origin",
+    "relativeRPC": "Site mode uses deployment.rpcUrl; BSC production points directly to a public RPC. Relative URLs are resolved against the baseUrl origin for local simulation.",
     "snapshot": "read/simulate at fixed block; preserve reprepareInput across prerequisites",
     "money": "decimal strings in selected asset raw units; BNB draws, NFT market purchases or offers and CELERY market purchases carry native value in wei",
     "directRPC": "Set CELERY_AGENT_DEPLOYMENT_FILE, CELERY_AGENT_ABI_FILE and CELERY_AGENT_RPC_URL; omit baseUrl and CELERY_BASE_URL. A reviewed deployment snapshot, compatible ABI and an independent RPC replace the game site; validate live bindings and refresh the snapshot after changes."
