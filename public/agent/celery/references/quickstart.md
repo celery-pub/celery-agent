@@ -6,7 +6,7 @@ CELERY can be acquired through fusion, timely card recycling, transfers, or CELE
 
 Agents operate through RPC, the Celery CLI / MCP and the official wallet. The website is for people to browse and play manually; do not automate its draw, approval or wallet buttons. This guide describes an execution workflow, not an instruction to spend without the user's authorization.
 
-Read [security, fairness and verification](security.md) and [draws, probabilities and fairness](randomness-and-odds.md) before executing. The candidate BSC deployment uses `randomnessMode:"queued-block"`: each draw, reforge, upgrade, random fusion and wheel entry commits a future block and enters an automatic settlement queue. The keeper records the fixed hash and triggers the finish for the original player; no second player action is required and queued requests cannot be refunded. Block producers may influence the hash and settlement depends on keeper and historical RPC availability. Check deployed code, rules, fees and results directly on chain; local tests do not establish a mainnet deployment or audit.
+Read [security, fairness and verification](security.md) and [draws, probabilities and fairness](randomness-and-odds.md) before executing. The recorded BSC deployment uses `randomnessMode:"queued-block"`: each draw, reforge, upgrade, random fusion and wheel entry commits a future block and enters an automatic settlement queue. The keeper records the fixed hash and triggers the finish for the original player; no second player action is required and queued requests cannot be refunded. Block producers may influence the hash and settlement depends on keeper and historical RPC availability. Check deployed code, rules, fees and results directly on chain; local tests do not establish mainnet behavior or an audit.
 
 ## Main path: draw → collect / recycle → fuse → choose how to use CELERY
 
@@ -121,7 +121,7 @@ For site mode pass the approved site as `baseUrl`; the CLI's default `127.0.0.1:
 
 ### Direct RPC without the game site
 
-Keep a local checkout and install its dependencies before an outage. Obtain the actual deployment's schema-4 manifest from a trusted release or a previously verified copy, and verify its chain ID, addresses, code and active bindings. The current public materials are a candidate and do not assert production addresses; after production verification an optional [BSC deployment snapshot](https://celery-pub.github.io/celery-agent/public/agent/deployments/bsc-mainnet.json) can be published with the static docs. From the public repository root:
+Keep a local checkout and install its dependencies before an outage. The [BSC deployment snapshot](https://celery-pub.github.io/celery-agent/public/agent/deployments/bsc-mainnet.json) records the production addresses; independently verify its chain ID, addresses, code and active bindings before use. A published snapshot is not evidence of a source verification or audit. From the public repository root:
 
 ```sh
 export CELERY_AGENT_DEPLOYMENT_FILE=/path/to/verified-deployment.json
@@ -162,3 +162,7 @@ Use both `blockNumber` and `snapshotBlockHash` to identify a snapshot. `advise` 
 The Celery helper never signs or broadcasts; the agent invokes the official wallet separately under the user's authorization. This is direct on-chain play without game UI automation, not a bypass of wallet confirmations or limits. Local chain 31337 uses the separate [simulation flow](local-simulation.json), never `baw`. A local test is not evidence of a successful BSC or Binance transaction.
 
 Official references checked 2026-11-24: [overview and installation](https://developers.binance.com/en/docs/products/agentic-wallet/welcome), plus the command references linked above. Follow current official instructions if the wallet interface changes.
+
+### Buy CELERY when a gameplay balance or holding requirement is short
+
+On a deployment with `celMarket`, read `inspect` with `includeCelMarket:true` and your wallet. Check the current on-chain sell orders, 1,000-CELERY unit price, available whole units, both fees and the BNB balance including gas. Prepare `buyCelery` with `orderId`, `unitCount`, `expectedUnitPriceWei` and the approved `maxTotalWei`; the client pins the seller and fee rates as well. Review the wallet transaction, execute only after authorization, verify its receipt and inspect again. To sell, prepare `listCelery` and separately approve exactly the CELERY to escrow. For old orders and deferred BNB, inspect the previous market and use `cancelCelery` or `claimCeleryProceeds` with `celMarketAddress`.

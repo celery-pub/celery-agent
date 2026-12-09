@@ -31,8 +31,8 @@
     "roundAttempts": "(roundId,buyer,day): occupied free/task slots only; purchased and invitation credits bypass the free-slot cap but not stock or the per-request limit.",
     "reserved": "round.minted + round pending including ready requests",
     "workNonce": "increases on successful request admission, never rolls back for later refund",
-    "batchClaims": "claimTasks accepts an explicit unique set of IDs and freezes expectedDay. All claims revert together on a stale day, ineligible task or hook failure; receipt requires every matching event. Self-attested tasks require explicit user authorization.",
-    "taskEligibility": "inspect.account.tasks eligible means unclaimed and meeting the on-chain task conditions for the current UTC day. It does not evaluate action pauses, hooks, gas or the truth of a self-attested external action.",
+    "batchClaims": "claimTasks accepts an explicit unique set of IDs and freezes expectedDay. All claims revert together on a stale day or ineligible task; receipt requires every matching event. Self-attested tasks require explicit user authorization.",
+    "taskEligibility": "inspect.account.tasks eligible means unclaimed and meeting the on-chain task conditions for the current UTC day. It does not evaluate action pauses, gas or the truth of a self-attested external action.",
     "taskProgress": "Base draw records task 1 on completion only when settled on the original request day. Fusion/Reforge/Upgrade completions record tasks 3/4/6 on completion day.",
     "extraDayState": "The remaining eight physical task slots use a uint8 occupied/settled mask. Purchased and invitation credits use a separate shared balance. Queued draws have no refund.",
     "agentIdTask": "Reserved ID39; on-chain Agent ID verified at claim, two additional shared slots for the UTC day. A claimed bonus survives a later registry outage.",
@@ -93,9 +93,9 @@
     "listing": "not NFT custody; locked/burned/revised NFT invalidates old orders",
     "orderNonce": "independent persistent orderNonces changes on list/cancel/sale; does not reset with deleted Listing",
     "approvalRevocation": "Revoking an NFT approval does not cancel a listing; explicitly cancel it or wait for expiry. Historical market approvals remain active until separately revoked.",
-    "offer": "Market address plus offer ID identify the original asset and expectedRevision. Transfer, reforge, lock or burn invalidate acceptance; the principal remains refundable. Anyone may refund an offer from a retired market to its original buyer.",
+    "offer": "Market address plus offer ID identify the original asset and expectedRevision. Transfer, reforge, lock or burn invalidate acceptance; the price and reserved buyer fee remain refundable. Only this offer's own CEL escrow counts toward its buyer's balance. Unused reserved fee is refunded at settlement. Anyone may refund an offer from a retired market to its original buyer.",
     "batch": "single asset, atomic",
-    "fee": "Initially standard 5%, promotional 20% of that (1%) until manually ended. Each order saves the fee and relevant CEL or BNB Celery Gateway policy version; BNB also saves recipient terms. BNB initially goes entirely to Treasury; CEL initially splits equally between wheel and Treasury."
+    "fee": "Each party pays its own fee based on settlement-time CEL balance: initially 5% below 1,000 CEL, 2% at 1,000 and 1% at 10,000. Orders save the schedule and creator's fee cap; the taker supplies a fee cap at settlement. Each order also saves the relevant CEL or BNB Celery Gateway policy version; BNB saves recipient terms. BNB initially goes entirely to Treasury; CEL initially splits equally between wheel and Treasury."
   },
   "governance": {
     "handoff": "deployer bootstraps all bindings then may initiate two-step transfers; agent accepts only its pending roles",
@@ -143,8 +143,8 @@
     ],
     "approval": "When needed, request unlimited CELERY approval to Celery Gateway, with wallet confirmation; it can be revoked.",
     "settlement": "payout=min(stake*m*phi, gamma*pool), phi=min(1,pool/targetPool). Payout is CEL. The initial stake fee is 5% to Treasury and no burn.",
-    "feePolicy": "Single spins and batches must carry the wheel configuration and Celery Gateway source-5 policy versions the user confirmed; the contract rejects a change before inclusion and saves those versions at submission. Initial source-5 split of the fee is 0% burn / 0% wheel retention / 100% Treasury. The stake fee and split can be adjusted independently for new requests; actual burn uses the saved Gateway fee policy. A retained share stays in Wheel and does not create a Gateway reserve; failed funding from sources 0–4 is separately reserved and retryable.",
-    "hooks": "spin and spinBatch use entry hooks; queue settlement does not.",
+    "feePolicy": "Single spins and batches must carry the wheel configuration and Celery Gateway source-5 policy versions the user confirmed; the contract rejects a change before inclusion and saves those versions at submission. Initial source-5 split of the fee is 0% burn / 0% wheel retention / 100% Treasury. The stake fee and split can be adjusted independently for new requests; actual burn uses the saved Gateway fee policy. A retained share stays in Wheel and does not create a Gateway reserve; other contributions are processed separately.",
+    "pauses": "spin and spinBatch share the wheel contract pause; queue settlement does not.",
     "ready": "The original fixed block determines the result; FIFO settlement uses the pool at settlement.",
     "plan": "For queued-block verify the spin request, then inspect eventual settlement; no cancel/refund."
   },
@@ -276,5 +276,10 @@
     "claim": "Unclaimed credits accumulate across days; claim all at once. The credited balance expires at UTC midnight and draws still require BNB.",
     "upgrade": "The Mint owner proposes a GameInvites implementation, waits seven days and upgrades after both settlement queues and NFT locks drain. Its state contains permanent relationships, qualification deduplication and pending rewards."
   },
-  "taskProgressFailure": "A TaskProgressFailed event identifies the player and task when a notification fails. The gameplay action remains complete; missed daily task progress is not retried or compensated."
+  "taskProgressFailure": "A TaskProgressFailed event identifies the player and task when a notification fails. The gameplay action remains complete; missed daily task progress is not retried or compensated.",
+  "celeryTokenMarket": {
+    "listing": "A separate exact CELERY approval precedes listing; seller escrow is in whole 1000-CELERY units.",
+    "fill": "Each partial fill pays BNB plus saved buyer fee, deducts the saved seller fee, and sends both fees to the current vault; each fee rounds up per fill.",
+    "exit": "Cancel unsold units or claim deferred BNB on the original current or retired market. Market replacement preserves predecessor links."
+  }
 }

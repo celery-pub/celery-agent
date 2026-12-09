@@ -9,7 +9,6 @@ import {
   getAddress,
   encodeFunctionData,
   decodeFunctionData,
-  decodeErrorResult,
   decodeEventLog,
   encodeAbiParameters,
   keccak256,
@@ -34,24 +33,28 @@ export const CONTRACT_KEYS = [
   "market",
   "gate",
   "registry",
-  "vrf",
+  "random",
   "upgrade",
   "controllerGuard",
 ];
 // Identity metadata is optional for ordinary gameplay; the task reads its live adapter.
 const GAME_CONTRACT_KEYS = CONTRACT_KEYS.filter((key) => key !== "gate" && key !== "registry");
-export const OPTIONAL_CONTRACT_KEYS = ["rulesState", "rulesEngine", "settlementQueue", "wheel", "wheelStatistics", "oracle", "attributes", "controllerManager", "coreUpgradeManager", "tasks", "vault", "gameplayRegistry", "arena", "arenaRandom", "arenaVrf", "season", "battleRules", "blacklistHook", "ladderBook"];
+export const OPTIONAL_CONTRACT_KEYS = ["rulesState", "rulesEngine", "settlementQueue", "wheel", "wheelStatistics", "oracle", "attributes", "controllerManager", "coreUpgradeManager", "tasks", "vault", "gameplayRegistry", "celMarket", "arena", "arenaRandom", "arenaVrf", "season", "battleRules", "ladderBook"];
 const REGISTRY = "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F";
 const MAX = (1n << 256n) - 1n;
 const definition = (required, optional = []) => ({ required, optional });
 export const OPERATIONS = {
-  approveToken: definition(["asset", "spender", "amountUnits"]),
+  approveToken: definition(["asset", "spender", "amountUnits"], ["celMarketAddress"]),
   setAdditionalCollectorAllowance: definition(["collector", "amountUnits"]),
   approveNft: definition(["tokenId"], ["approved"]),
   forceReleaseExternalLock: definition(["tokenId"]),
   claimTask: definition(["task"]),
   claimTasks: definition(["taskIds"], ["expectedDay"]),
   buyDrawCredits: definition(["creditQuantity"], ["expectedDay", "maxFeeUnits"]),
+  listCelery: definition(["unitCount", "unitPriceWei"], ["expectedBuyerFeeBps", "expectedSellerFeeBps"]),
+  buyCelery: definition(["orderId", "unitCount", "expectedUnitPriceWei", "maxTotalWei"], ["expectedSeller", "expectedBuyerFeeBps", "expectedSellerFeeBps"]),
+  cancelCelery: definition(["orderId"], ["celMarketAddress"]),
+  claimCeleryProceeds: definition([], ["celMarketAddress", "to", "expectedAmountWei"]),
   registerInviteCode: definition(["parentCode"]),
   claimInviteCredits: definition([]),
   syncInvitee: definition(["player"]),
@@ -84,17 +87,17 @@ export const OPERATIONS = {
   cancelListing: definition(["tokenId"]),
   buy: definition(
     ["tokenId", "asset", "expectedPriceUnits"],
-    ["expectedRevision", "expectedOrderNonce"],
+    ["expectedRevision", "expectedOrderNonce", "maxFeeUnits"],
   ),
   buyBatch: definition(
     ["tokenIds", "asset", "expectedPricesUnits"],
-    ["expectedRevisions", "expectedOrderNonces"],
+    ["expectedRevisions", "expectedOrderNonces", "maxFeeUnits"],
   ),
   makeOffer: definition(
     ["tokenId", "asset", "priceUnits", "expiry"],
     ["expectedRevision", "maxFeeUnits"],
   ),
-  acceptOffer: definition(["offerId"]),
+  acceptOffer: definition(["offerId"], ["maxFeeUnits"]),
   cancelOffer: definition(["offerId"], ["marketAddress"]),
   transfer: definition(["tokenId", "to"], ["expectedRevision"]),
   createRound: definition(["start", "end", "supply", "walletLimit", "weights"], ["packTier"]),
@@ -163,34 +166,13 @@ export async function stepGasEstimate(ctx, step, op) {
   return { status: "estimated", blockNumber: ctx.blockNumber, estimateGasUnits: estimate,
     gasPriceWei: price, estimatedFeeWei: price === null ? null : estimate * price,
     suggestedGasLimitUnits: recommended, suggestedMaximumFeeWei: price === null || recommended === null ? null : recommended * price,
-    ...(candidate !== null && recommended === null ? { warning: "The suggested limit exceeds the wallet's 15,000,000 gas maximum." } : {}),
+    ...(estimate > BAW_MAX_GAS_LIMIT ? { warning: "The estimated gas exceeds the wallet's 15,000,000 gas maximum. Reduce the batch and prepare again." }
+      : candidate !== null && recommended === null ? { warning: "The suggested limit exceeds the wallet's 15,000,000 gas maximum." } : {}),
     note: queuedEntry
       ? "Queued request: suggested limit is estimate +20% +50,000 gas; it mitigates the observed state-change race, not every possible change. The estimate and price can change; the wallet preview is authoritative. The helper does not set a wallet gas limit."
       : "Gas and price are estimates, not guaranteed costs; dependent steps need a fresh prepare after their prerequisite.",
   };
 }
-// BlacklistHook's error lives in a library because its event has the same name.
-const BLACKLIST_ERROR = { type: "error", name: "Blacklisted", inputs: [{ name: "account", type: "address" }] };
-// ENTRY points that an owner-set, lockable ActionHook may guard (exits are never hookable).
-const HOOKED = new Set([
-  "createChallenge", "acceptChallenge", "donateSeasonPool", "requestUnifiedReforge",
-  "claimTask", "claimTasks",
-  "registerInviteCode",
-  "requestMint",
-  "requestUpgrade",
-  "requestTierUpgrade",
-  "recycle",
-  "requestMerge",
-  "list",
-  "buy",
-  "buyBatch",
-  "makeOffer",
-  "acceptOffer",
-  "transfer",
-  "spin",
-  "spinBatch",
-  "withdraw",
-]);
 const GATED = new Set([
   // The development-only arena retains its existing admission rule.
   "createChallenge", "acceptChallenge",
@@ -442,6 +424,7 @@ export function validateInput(command, input) {
       "tokenIds",
       "includeAttributes",
       "includeFeeSources",
+      "includeCelMarket", "celMarketAddress", "celMarketCursor", "celMarketSellerCursor", "celMarketLimit",
       "mintRequestIds",
       "reforgeRequestIds",
       "upgradeRequestIds",
@@ -528,7 +511,7 @@ export function validateInput(command, input) {
       raw(input.budget[k], `budget.${k}`);
     }
   }
-  for (const k of ["from", "to", "opponent", "account", "player", "marketAddress", "collector"])
+  for (const k of ["from", "to", "opponent", "account", "player", "marketAddress", "celMarketAddress", "expectedSeller", "collector"])
     if (input[k] !== undefined) address(input[k], k);
   for (const k of ["asset"])
     if (input[k] !== undefined) {
@@ -542,9 +525,9 @@ export function validateInput(command, input) {
     }
   if (input.spender !== undefined)
     must(
-      ["gateway", "treasury", "tasks", "market", "wheel"].includes(input.spender),
+      ["gateway", "treasury", "tasks", "market", "celMarket", "wheel"].includes(input.spender),
       "INPUT",
-      "spender must be gateway, treasury, tasks, market or wheel",
+      "spender must be gateway, treasury, tasks, market, celMarket or wheel",
     );
   if (input.operation === "approveToken" && input.spender === "market")
     must(input.asset === "celery", "INPUT", "Market only accepts a CELERY approval; BNB needs no approval");
@@ -581,6 +564,9 @@ export function validateInput(command, input) {
     tokenId: 256,
     requestId: 256,
     offerId: 256,
+    orderId: 256, unitCount: 64, unitPriceWei: 128, expectedUnitPriceWei: 128, maxTotalWei: 256, expectedAmountWei: 256,
+    maxBuyerFeeBps: 16, maxSellerFeeBps: 16, expectedBuyerFeeBps: 16, expectedSellerFeeBps: 16,
+    celMarketCursor: 256, celMarketSellerCursor: 256, celMarketLimit: 8,
     mask: 8,
     packTier: 8,
     task: 8,
@@ -609,7 +595,7 @@ export function validateInput(command, input) {
       k,
       ["priceUnits", "expectedPriceUnits"].includes(k) ? 128 : 256,
     );
-  for (const k of ["approved", "paused", "positiveOnly", "confirmMismatch", "includeAttributes", "includeFeeSources"])
+  for (const k of ["approved", "paused", "positiveOnly", "confirmMismatch", "includeAttributes", "includeFeeSources", "includeCelMarket"])
     if (input[k] !== undefined)
       must(typeof input[k] === "boolean", "INPUT", `${k} must be boolean`);
   for (const k of [
@@ -866,7 +852,7 @@ export function deploymentTransport(deployment, baseUrl = DEFAULT_BASE_URL) {
   must(
     deployment.schemaVersion === 4,
     "SCHEMA",
-    "Expected deployment schemaVersion=4; v3 parameters are not compatible",
+    "Expected deployment schemaVersion=4",
   );
   const base = url(baseUrl, "baseUrl"),
     chainId = Number(uint(deployment.chainId, "chainId", 32));
@@ -929,14 +915,11 @@ export async function loadContext(input) {
   must(
     deployment.mechanicsVersion === 4,
     "MECHANICS",
-    "Expected mechanicsVersion4 for battle ladder and genes; historic mechanicsVersion3 is analysis-only",
+    "Expected mechanicsVersion4 for battle ladder and genes",
   );
   const manifest = direct?.manifest ?? await fetchJSON(new URL("/agent/abis.json", base));
   const abis = manifest.abis || manifest;
   must(deployment.fusionRandom === true, "DEPLOYMENT", "Expected queued random fusion");
-  for (const key of Object.keys(abis))
-    if (Array.isArray(abis[key]) && !abis[key].some((f) => f.type === "error" && f.name === "Blacklisted"))
-      abis[key] = [...abis[key], BLACKLIST_ERROR];
   for (const k of GAME_CONTRACT_KEYS)
     must(
       Array.isArray(abis[k]),
@@ -945,6 +928,9 @@ export async function loadContext(input) {
     );
   for (const [k, name, n] of [
     ["celery", "isMinter", 1],
+    ["celery", "maxMint", 0],
+    ["celery", "totalMinted", 0],
+    ["celery", "totalBurned", 0],
     ["nft", "controllerGuard", 0],
     ["nft", "CONTROLLER_GUARD_CODEHASH", 0],
     ["controllerGuard", "nft", 0],
@@ -971,8 +957,6 @@ export async function loadContext(input) {
     ["gateway", "gameplayRegistry", 0],
     ["gateway", "celery", 0],
     ["gateway", "implementation", 0],
-    ["gateway", "wheelFeeReserve", 1],
-    ["gateway", "wheelFundingDeferred", 1],
     ["gateway", "currentNativeFeePolicy", 1],
     ["gateway", "nativeFeePolicyAt", 2],
     ["gateway", "nativeClaimable", 1],
@@ -994,8 +978,8 @@ export async function loadContext(input) {
     ["upgrade", "requestRulesVersion", 1],
     ["market", "listWithMaxFee", 5],
     ["market", "makeOfferWithMaxFee", 6],
-    ["market", "listingFee", 1],
-    ["market", "offerFee", 1],
+    ["market", "listingMaxSellerFee", 1],
+    ["market", "offerMaxBuyerFee", 1],
     ["mint", "taskProgress", 2],
     ["mint", "extraDayState", 2],
     ["mint", "extraAllowance", 2],
@@ -1032,7 +1016,16 @@ export async function loadContext(input) {
     ["invites", "groupSize", 0], ["invites", "creditsPerGroup", 0], ["invites", "groupProgress", 1],
     ["invites", "claimAllCredits", 0], ["invites", "syncInvitee", 1], ["mint", "completedDraws", 1],
     ["fusion", "totalBaseOutput", 0],
-    ["market", "buy", 5],
+    ["market", "feeSchedule", 0],
+    ["market", "feeScheduleVersion", 0],
+    ["market", "listingFeeScheduleVersion", 1],
+    ["market", "offerFeeScheduleVersion", 1],
+    ["market", "quoteListingBuyerFee", 2],
+    ["market", "quoteOfferBuyerFee", 1],
+    ["market", "quoteOfferSellerFee", 2],
+    ["market", "buy", 6],
+    ["market", "buyBatch", 6],
+    ["market", "acceptOffer", 2],
     ["treasury", "claimNative", 1],
     ["treasury", "claimableNative", 1],
   ])
@@ -1044,11 +1037,11 @@ export async function loadContext(input) {
       "ABI",
       `Stale ABI: ${k}.${name}/${n}`,
     );
-  for (const [key, name, count] of [["gateway", "FeeDistributed", 8], ["gateway", "WheelFeeReserved", 3],
+  for (const [key, name, count] of [["gateway", "FeeDistributed", 8],
     ["gateway", "WheelFeeFunded", 3], ["gateway", "WheelFeeFundingDeferred", 3],
     ["gateway", "CeleryPaymentRouted", 3], ["gateway", "NativePaymentRouted", 4], ["gateway", "WheelSweepRouted", 1],
     ["treasury", "DirectGameFeeRecorded", 7], ["treasury", "FeeReleased", 4],
-    ["gateway", "NativeFeeDistributed", 8], ["gateway", "NativeClaimed", 3]])
+    ["gateway", "NativeFeeDistributed", 8], ["gateway", "NativeClaimed", 3], ["market", "SaleFees", 5]])
     must(abis[key].some((f) => f.type === "event" && f.name === name && f.inputs.length === count),
       "ABI", `Stale ABI: ${key}.${name} event`);
   const guardEventFields = [["role", "uint8", true], ["target", "address", true], ["proposer", "address", true],
@@ -1139,8 +1132,6 @@ export async function loadContext(input) {
   must(deployment.randomnessMode === "queued-block" && deployment.drawMode === "queued-draw",
     "DEPLOYMENT", "Expected future-block queued draws and gameplay");
   must(deployment.random && Array.isArray(abis.random), "DEPLOYMENT", "Queued draws require the random-source ABI");
-  if (same(address(deployment.random, "deployment.random"), addresses.vrf)) abis.vrf = abis.random;
-  must(same(address(deployment.random, "deployment.random"), addresses.vrf), "DEPLOYMENT", "Random source differs from coordinator");
   must(deployment.settlementQueue && Array.isArray(abis.settlementQueue), "DEPLOYMENT", "Queued settlement requires its queue address and ABI");
   must(
     new Set(Object.values(addresses).map((a) => a.toLowerCase())).size ===
@@ -1162,7 +1153,6 @@ export async function loadContext(input) {
       if (!same(value, zeroAddress) && !Object.values(addresses).some((item) => same(item, value))) addresses[key] = value;
     } catch { /* Missing identity metadata never blocks an ordinary action. */ }
   }
-  addresses.random = address(deployment.random, "deployment.random");
   const client = createPublicClient({
     // Reads and simulations can survive a transient connection loss by repeating
     // the same RPC request. The caller's block pin and transaction preparation stay intact.
@@ -1182,6 +1172,7 @@ export async function loadContext(input) {
     "DEPLOYMENT", "Unknown gameplay history role");
   must(deployment.vaultHistory == null || Array.isArray(deployment.vaultHistory), "DEPLOYMENT", "Invalid vault history");
   must(deployment.marketHistory == null || Array.isArray(deployment.marketHistory), "DEPLOYMENT", "Invalid market history");
+  must(deployment.celMarketHistory == null || Array.isArray(deployment.celMarketHistory), "DEPLOYMENT", "Invalid CEL market history");
   must(deployment.randomHistory == null || Array.isArray(deployment.randomHistory), "DEPLOYMENT", "Invalid random history");
   const historicalGameplay = ["reforge", "upgrade", "fusion"].flatMap((role) => {
     const history = deployment.gameplayHistory?.[role] ?? [];
@@ -1189,6 +1180,7 @@ export async function loadContext(input) {
     return history.map((item) => ({ role, address: address(item, `deployment.gameplayHistory.${role}`) }));
   }).concat((deployment.vaultHistory ?? []).map((item) => ({ role: "vault", address: address(item, "deployment.vaultHistory") })));
   const historicalMarkets = (deployment.marketHistory ?? []).map((item) => ({ role: "market", address: address(item, "deployment.marketHistory") }));
+  const historicalCelMarkets = (deployment.celMarketHistory ?? []).map((item) => ({ role: "celMarket", address: address(item, "deployment.celMarketHistory") }));
   const historicalRandom = (deployment.randomHistory ?? []).map((item) => ({ role: "random", address: address(item, "deployment.randomHistory") }));
   const seenRandom = new Set([addresses.random.toLowerCase()]);
   for (const item of historicalRandom) {
@@ -1201,7 +1193,7 @@ export async function loadContext(input) {
     seenMarkets.add(item.address.toLowerCase());
   }
   const owners = new Map(Object.entries(addresses).map(([role, item]) => [item.toLowerCase(), role]));
-  for (const item of [...historicalGameplay, ...historicalMarkets, ...historicalRandom]) {
+  for (const item of [...historicalGameplay, ...historicalMarkets, ...historicalCelMarkets, ...historicalRandom]) {
     must(!same(item.address, zeroAddress), "DEPLOYMENT", "Historical contract address cannot be zero");
     const previous = owners.get(item.address.toLowerCase());
     must(!previous || previous === item.role, "DEPLOYMENT", "Historical contract address has another role");
@@ -1212,6 +1204,7 @@ export async function loadContext(input) {
     abis,
     addresses,
     marketHistory: historicalMarkets.map((item) => item.address),
+    celMarketHistory: historicalCelMarkets.map((item) => item.address),
     randomHistory: historicalRandom.map((item) => item.address),
     historicalGameplay: historicalGameplay.filter((item) => !addresses[item.role] || !same(item.address, addresses[item.role])),
     chainId,
@@ -1263,8 +1256,8 @@ export async function loadContext(input) {
     ["market", "celery", "celery"],
     ["fusion", "celery", "celery"],
     ["mint", "coordinator", "random"],
-    ["reforge", "coordinator", "vrf"],
-    ["upgrade", "coordinator", "vrf"],
+    ["reforge", "coordinator", "random"],
+    ["upgrade", "coordinator", "random"],
   ];
   if (ctx.attributes) {
     for (const [key, name, n] of [["nft", "attributes", 0], ["nft", "getAttributes", 1], ["nft", "attributeEpoch", 0],
@@ -1295,6 +1288,7 @@ export async function loadContext(input) {
     links.push(["wheel", "statistics", "wheelStatistics"]);
   }
   if (ctx.addresses.vault) links.push(["treasury", "vault", "vault"]);
+  if (ctx.celMarket) links.push(["celMarket", "celery", "celery"], ["celMarket", "treasury", "treasury"]);
   if (ctx.addresses.oracle) links.push(["mint", "oracle", "oracle"]);
   for (const [key, name, inputs] of [["nft", "marketTreasury", 0], ["treasury", "marketChangeCount", 0], ["treasury", "retiredMarket", 1]])
     must(abis[key]?.some((f) => f.type === "function" && f.name === name && f.inputs.length === inputs),
@@ -1311,12 +1305,12 @@ export async function loadContext(input) {
     links.push(["mint", "invites", "invites"], ["invites", "mint", "mint"]);
   }
   ctx.drawReservationsAllowed = await ctx.read("random", "allowedConsumers", [ctx.addresses.mint]);
-  links.push(["fusion", "coordinator", "vrf"]);
+  links.push(["fusion", "coordinator", "random"]);
   if (ctx.wheel)
     links.push(
       ["wheel", "celery", "celery"],
       ["wheel", "treasury", "treasury"],
-      ["wheel", "coordinator", "vrf"],
+      ["wheel", "coordinator", "random"],
     );
   links.push(["random", "settlementQueue", "settlementQueue"], ["settlementQueue", "random", "random"]);
   if (abis.mint.some((f) => f.type === "function" && f.name === "settlementQueue" && f.inputs.length === 0))
@@ -1331,12 +1325,7 @@ export async function loadContext(input) {
   }
   if (ctx.rulesState) links.push(["rules", "configStore", "rulesState"], ["rulesState", "rules", "rules"]);
   if (ctx.rulesEngine) links.push(["rules", "rulesEngine", "rulesEngine"]);
-  if (ctx.blacklistHook) {
-    const hook = await ctx.read("celery", "transferHook");
-    must(same(hook, zeroAddress) || same(hook, ctx.blacklistHook), "DEPLOYMENT", "CELERY transferHook differs from blacklistHook");
-    ctx.blacklistInstalled = same(hook, ctx.blacklistHook);
-    links.push(["blacklistHook", "treasury", "treasury"]);
-  }
+
   for (const k of ["mint", "reforge", "fusion", "market", "upgrade"])
     for (const field of [
       "nft",
@@ -1353,6 +1342,22 @@ export async function loadContext(input) {
       ),
     ),
   );
+  if (ctx.celMarket) {
+    let cursor = ctx.celMarket;
+    const seen = new Set([cursor.toLowerCase()]);
+    must(await ctx.read("celMarket", "retired", [], cursor) === false, "DEPLOYMENT", "Current CEL market is retired");
+    for (const prior of ctx.celMarketHistory) {
+      must(!seen.has(prior.toLowerCase()) && same(await ctx.read("celMarket", "previousMarket", [], cursor), prior),
+        "DEPLOYMENT", "CEL market history differs from on-chain predecessor links");
+      seen.add(prior.toLowerCase());
+      const code = await client.getBytecode({ address: prior, blockNumber: block.number });
+      must(code && code !== "0x" && await ctx.read("celMarket", "retired", [], prior) === true &&
+        same(await ctx.read("celMarket", "celery", [], prior), addresses.celery) &&
+        same(await ctx.read("celMarket", "treasury", [], prior), addresses.treasury), "DEPLOYMENT", "Invalid previous CEL market");
+      cursor = prior;
+    }
+    must(same(await ctx.read("celMarket", "previousMarket", [], cursor), zeroAddress), "DEPLOYMENT", "CEL market history omits an on-chain predecessor");
+  } else must(ctx.celMarketHistory.length === 0, "DEPLOYMENT", "CEL market history requires a current market");
   let historyCursor = addresses.random;
   for (const earlier of ctx.randomHistory) {
     must(same(await ctx.read("random", "previousRandom", [], historyCursor), earlier),
@@ -1481,6 +1486,7 @@ function env(ctx) {
     blockTimestamp: ctx.timestamp,
     contracts: ctx.addresses,
     marketHistory: ctx.marketHistory ?? [],
+    celMarketHistory: ctx.celMarketHistory ?? [],
     tokens: ctx.tokens,
     rulesHash: ctx.rulesHash,
     upgradeFeesRaw: ctx.upgradeFees.map(String),
@@ -1500,6 +1506,15 @@ const marketTarget = (ctx, requested) => {
     "INPUT", "marketAddress must be the current or a historical market in this deployment");
   return target;
 };
+const celMarketTarget = (ctx, requested) => {
+  must(ctx.celMarket, "DEPLOYMENT", "CELERY market is not available on this deployment");
+  const target = requested === undefined ? ctx.celMarket : address(requested, "celMarketAddress");
+  must([ctx.celMarket, ...(ctx.celMarketHistory ?? [])].some((candidate) => same(candidate, target)),
+    "INPUT", "celMarketAddress must be a current or previous CELERY market");
+  return target;
+};
+const celOrder = (v) => struct(v, ["seller", "unitPrice", "remainingUnits", "buyerFeeBps", "sellerFeeBps"]);
+const celQuote = (v) => struct(v, ["celeryAmount", "gross", "buyerFee", "sellerFee", "total", "sellerReceives", "vault"]);
 const money = (ctx, k, amount) => ({
   asset: k,
   address: k === "bnb" ? zeroAddress : ctx.addresses[k],
@@ -1673,7 +1688,7 @@ const REQUEST_EVENTS = {
 async function wheelOverview(ctx) {
   const r = (n, a = []) => ctx.read("wheel", n, a);
   const configVersion = await r("configVersion");
-  const [pool, escrowed, phi, maxBet, minStake, targetPool, feeBps, policy, gammaBps, sweepBps, maxMult100, tbl, hook, activationThreshold, isOpen, statisticsProgress] =
+  const [pool, escrowed, phi, maxBet, minStake, targetPool, feeBps, policy, gammaBps, sweepBps, maxMult100, tbl, activationThreshold, isOpen, statisticsProgress] =
     await Promise.all([
       r("pool"),
       r("escrowed"),
@@ -1687,7 +1702,6 @@ async function wheelOverview(ctx) {
       r("sweepBps"),
       r("maxMult100"),
       r("table"),
-      r("actionHook").catch(() => null),
       ctx.abis.wheel.some((f) => f.type === "function" && f.name === "activationThreshold") ? r("activationThreshold") : 0n,
       ctx.abis.wheel.some((f) => f.type === "function" && f.name === "isOpen") ? r("isOpen") : true,
       Promise.all([r("totalSpins"), r("statisticsProcessed"), ctx.read("wheelStatistics", "wheel")]).catch(() => null),
@@ -1719,7 +1733,6 @@ async function wheelOverview(ctx) {
     gammaBps,
     sweepBps,
     maxMultiplier: formatUnits(BigInt(maxMult100), 2),
-    actionHook: hook,
     table: mult100.map((m, i) => ({ multiplier: formatUnits(BigInt(m), 2), mult100: m, probabilityPpb: probPpb[i] })),
     // Fixed-table expectation (independent of stake and pool) and the same scaled by the live reward factor phi (before the gamma cap).
     expectedMultiplier: formatUnits(sum, 11),
@@ -1798,7 +1811,7 @@ async function discoverRequests(ctx, kind, account) {
 }
 export async function queueBlockProgress(ctx, id) {
   try {
-    const [, raw] = await ctx.read("random", "futureRequests", [BigInt(id)], ctx.addresses?.random ?? ctx.addresses?.vrf);
+    const [, raw] = await ctx.read("random", "futureRequests", [BigInt(id)]);
     const targetBlock = BigInt(raw), currentBlock = BigInt(ctx.blockNumber);
     if (targetBlock <= 0n) throw Error("No target block");
     return { currentBlock, targetBlock, earliestSettlementBlock: targetBlock + 1n,
@@ -1866,7 +1879,8 @@ export async function inspect(ctx, input) {
     if (!progressCache.has(key)) progressCache.set(key, await queueBlockProgress(ctx, id));
     return progressCache.get(key);
   };
-  const [day, roundCount, totalSupply, config, positiveBps, freeProtectionCount, protectionGrowthBps, maxReforges, ordinaryPriceBps] =
+  const [day, roundCount, totalSupply, config, positiveBps, freeProtectionCount, protectionGrowthBps, maxReforges, ordinaryPriceBps,
+    celerySupply, celeryMaxMint, celeryTotalMinted, celeryTotalBurned] =
     await Promise.all([
       ctx.read("mint", "currentDay"),
       ctx.read("mint", "roundCount"),
@@ -1877,6 +1891,10 @@ export async function inspect(ctx, input) {
       ctx.read("reforge", "protectionGrowthBps"),
       ctx.read("rules", "maxReforges"),
       ctx.read("mint", "ordinaryPriceBps"),
+      ctx.read("celery", "totalSupply"),
+      ctx.read("celery", "maxMint"),
+      ctx.read("celery", "totalMinted"),
+      ctx.read("celery", "totalBurned"),
     ]);
   const taskGate = await identityGate(ctx);
   const identityRegistry = taskGate && !same(taskGate, zeroAddress)
@@ -1888,6 +1906,7 @@ export async function inspect(ctx, input) {
     day,
     roundCount,
     totalSupply,
+    celerySupply: { current: celerySupply, maxMint: celeryMaxMint, totalMinted: celeryTotalMinted, totalBurned: celeryTotalBurned },
     rules: config,
     rulesSettings: {
       version: await ctx.read("rules", "configVersion"),
@@ -1914,6 +1933,27 @@ export async function inspect(ctx, input) {
     },
     bawPreflight: preflight(ctx),
   };
+  if (input.includeCelMarket) {
+    const target = celMarketTarget(ctx, input.celMarketAddress);
+    const cursor = BigInt(input.celMarketCursor ?? 0), sellerCursor = BigInt(input.celMarketSellerCursor ?? 0), limit = BigInt(input.celMarketLimit ?? 50);
+    must(limit > 0n && limit <= 100n, "INPUT", "celMarketLimit must be 1..100");
+    const page = await ctx.read("celMarket", "activeOrders", [cursor, limit], target);
+    const orders = page[0].map((id, i) => ({ id, marketAddress: target, ...celOrder(page[1][i]) }))
+      .sort((a, b) => BigInt(a.unitPrice) < BigInt(b.unitPrice) ? -1 : BigInt(a.unitPrice) > BigInt(b.unitPrice) ? 1 : 0);
+    const own = [];
+    if (ctx.from) for (const marketAddress of (input.celMarketAddress ? [target] : [ctx.celMarket, ...ctx.celMarketHistory])) {
+      const [page, pendingNativeWei] = await Promise.all([
+        ctx.read("celMarket", "sellerOrders", [ctx.from, input.celMarketAddress ? sellerCursor : 0n, limit], marketAddress),
+        ctx.read("celMarket", "pendingNative", [ctx.from], marketAddress),
+      ]);
+      own.push({ marketAddress, retired: !same(marketAddress, ctx.celMarket), pendingNativeWei,
+        orders: page[0].map((id, i) => ({ id, ...celOrder(page[1][i]) })), nextCursor: page[2], morePossible: page[0].length === Number(limit) });
+    }
+    result.celMarket = { current: ctx.celMarket, marketAddress: target, retired: !same(target, ctx.celMarket), unitCeleryRaw: String(1000n * 10n ** 18n),
+      buyerFeeBps: await ctx.read("celMarket", "buyerFeeBps", [], target), sellerFeeBps: await ctx.read("celMarket", "sellerFeeBps", [], target),
+      orders, nextCursor: page[2], morePossible: page[0].length === Number(limit), own,
+      note: "Sort covers this page only. Orders can move between pages; inspect again before preparing. Fees round up per fill; retired markets allow cancellation and BNB claims." };
+  }
   if (ctx.coreUpgradeManager) {
     const [owner, delay, implementation] = await Promise.all([
       ctx.read("coreUpgradeManager", "owner"), ctx.read("coreUpgradeManager", "CHANGE_DELAY"),
@@ -2148,20 +2188,15 @@ export async function inspect(ctx, input) {
   }));
   result.gatewayNative = { totalClaimable: await ctx.read("gateway", "totalNativeClaimable"),
     balance: await ctx.client.getBalance({ address: ctx.addresses.gateway, blockNumber: ctx.blockNumber }) };
-  result.marketFees = {
-    mode: await ctx.read("market", "feeMode"),
-    bps: await ctx.read("market", "feeBps"),
-    fixedNativeWei: await ctx.read("market", "fixedNative"),
-    fixedCeleryRaw: await ctx.read("market", "fixedCelery"),
-  };
+  result.gatewayCeleryBalance = await ctx.read("celery", "balanceOf", [ctx.addresses.gateway]);
+  const marketFeeSchedule = await ctx.read("market", "feeSchedule");
+  result.marketFees = { version: await ctx.read("market", "feeScheduleVersion"), threshold1: money(ctx, "celery", marketFeeSchedule[0]), threshold2: money(ctx, "celery", marketFeeSchedule[1]),
+    baseBps: marketFeeSchedule[2], tier1Bps: marketFeeSchedule[3], tier2Bps: marketFeeSchedule[4],
+    note: "NFT market only: each party is charged separately. Orders save the schedule; each party's balance is checked at settlement. A CEL offer counts its own escrow only." };
   result.feePolicies = await Promise.all(Object.entries(ROUTED_FEES).filter(([module]) => module !== "wheel" || ctx.wheel).map(async ([module, spec]) => {
     const [version, burnBps, wheelBps] = await ctx.read("gateway", "currentFeePolicy", [spec.gatewaySource]);
-    const [wheelReserve, fundingDeferred] = await Promise.all([
-      ctx.read("gateway", "wheelFeeReserve", [spec.gatewaySource]),
-      ctx.read("gateway", "wheelFundingDeferred", [spec.gatewaySource]),
-    ]);
     return { module, gatewaySource: spec.gatewaySource, treasurySource: spec.treasurySource, version, burnBps, wheelBps,
-      treasuryBps: 10000 - Number(burnBps) - Number(wheelBps), wheelReserve, fundingDeferred,
+      treasuryBps: 10000 - Number(burnBps) - Number(wheelBps),
       ...(module === "wheel" ? { wheelShare: "retained-in-pool" } : {}) };
   }));
   if (ctx.wheel) result.wheel = publicWheel(await wheelOverview(ctx));
@@ -2233,16 +2268,7 @@ export function errorInfo(error, fallback = "RPC_OR_CONFIGURATION") {
 
 function battleError(error) {
   let decoded = error.walk?.((e) => e?.data?.errorName)?.data;
-  // viem cannot decode library errors absent from a contract ABI. Also handle raw RPC causes.
-  if (!decoded) {
-    const seen = new Set();
-    for (let cause = error; cause && !seen.has(cause); cause = cause.cause) {
-      seen.add(cause);
-      const data = typeof cause.data === "string" ? cause.data : cause.data?.data;
-      if (data) try { decoded = decodeErrorResult({ abi: [BLACKLIST_ERROR], data }); break; } catch {}
-    }
-  }
-  const codes = { Blacklisted: "BLACKLISTED", TierChanged: "STATE_CHANGED", StaleRevision: "STATE_CHANGED", FeeTooHigh: "FEE_TOO_HIGH",
+  const codes = { TierChanged: "STATE_CHANGED", StaleRevision: "STATE_CHANGED", FeeTooHigh: "FEE_TOO_HIGH",
     PlayerBusy: "PLAYER_BUSY", LadderClosed: "LADDER_CLOSED", AgentRequired: "INELIGIBLE_AGENT", NotOwner: "NOT_OWNER",
     InvalidStatus: "MATCH_STATE", Expired: "EXPIRED", WrongTier: "WRONG_TIER", WrongSeason: "WRONG_SEASON", NotDirected: "NOT_DIRECTED",
     CardTooNew: "CARD_TOO_NEW", OutOfWindow: "OUT_OF_WINDOW", OutOfBand: "OUT_OF_BAND", PairCap: "PAIR_CAP", DailyCap: "DAILY_CAP",
@@ -2254,33 +2280,6 @@ function battleError(error) {
     ...(decoded.args ? { args: decoded.args } : {}) } : null;
 }
 
-// A revert on a hookable ENTRY with no contract-defined business error, while an owner-set ActionHook is installed, is reported as
-// HOOK_REVERT: the action is not allowed right now. Exits are never hookable and keep their normal codes.
-async function hookRevert(ctx, op, step, error) {
-  const battle = battleError(error);
-  if (battle && (ARENA_OPERATIONS.has(op) || op === "requestUnifiedReforge" || battle.code === "BLACKLISTED")) return battle;
-  if (!HOOKED.has(op) || step.role !== "main") return null;
-  const key = step.contract;
-  const decoded = error?.walk?.((e) => e?.data?.errorName)?.data?.errorName;
-  if (decoded && decoded !== "Error" && decoded !== "Panic") return null;
-  let hook;
-  try {
-    hook = await ctx.read(key, "actionHook");
-  } catch {
-    return null;
-  }
-  if (!hook || same(hook, zeroAddress)) return null;
-  const info = errorInfo(error, "SIMULATION_FAILED");
-  return {
-    ...info,
-    code: "HOOK_REVERT",
-    originalCode: info.code,
-    hook,
-    hookSuspected: true,
-    guidance:
-      "An owner-set action hook guards this entry point and the call reverted without a contract rule: treat it as not allowed right now. Stop, report, re-inspect and retry later; never loop or route around it. Exits (claims, refunds, cancels, finish*, claimNative) are unaffected",
-  };
-}
 // Standalone integer battle model (cross-checked against test-model/battle-model.mjs).
 // Keep these here so the downloaded client has no repository dependencies.
 export function decodeGenes(value, maxPower = 1000) {
@@ -2542,7 +2541,6 @@ async function arenaOverview(ctx, input) {
     const p = await arenaPlayer(ctx), tier = Number(p.tier);
     result.account = { celeryAllowanceToArena: money(ctx, "celery", await ctx.read("celery", "allowance", [ctx.from, ctx.arena])),
       credit: money(ctx, "celery", await ctx.read("arena", "creditOf", [ctx.from])), seasonCredit: money(ctx, "celery", await ctx.read("season", "credit", [ctx.from])),
-      blacklisted: ctx.blacklistHook ? await ctx.read("blacklistHook", "blacklisted", [ctx.from]) : false,
       openChallenges: discovery.matches.filter((m) => Number(m.status) === 1 && same(m.challenger, ctx.from)),
       pendingMatches: discovery.matches.filter((m) => [2, 3].includes(Number(m.status))), activeMatch: p.activeMatch,
       season: { id: p.seasonId, ...p, feeRaw: String(await ctx.read("arena", "feeOfTier", [tier])), qualificationGap: qualificationGap(p, cfg),
@@ -2687,7 +2685,7 @@ export async function prepare(ctx, input) {
     must(
       BigInt(await ctx.read(asset, "balanceOf", [ctx.from])) >= amount,
       "INSUFFICIENT_BALANCE",
-      `Insufficient ${asset} balance; funding must reach the user's wallet`,
+      `Insufficient ${asset} balance; ${asset === "celery" && ctx.celMarket ? "inspect CELERY sell orders with includeCelMarket and buy with BNB on Market" : "funding must reach the user's wallet"}`,
     );
     const allowance = BigInt(
       await ctx.read(asset, "allowance", [ctx.from, spender]),
@@ -2731,14 +2729,16 @@ export async function prepare(ctx, input) {
   const transferable = (n) => must(BigInt(n.recycleUntil ?? 0) <= ctx.timestamp,
     "DRAW_TRADE_LOCKED", "New draws cannot be listed, offered on or transferred until the recycle window ends",
     { availableAt: n.recycleUntil });
-  const fee = async (asset, price, savedFee) => {
-    const charge = BigInt(savedFee ?? await ctx.read("market", "feeFor", [marketAsset(ctx, asset), price]));
-    return {
-      price: money(ctx, asset, price),
-      fee: money(ctx, asset, charge),
-      sellerReceives: money(ctx, asset, price - charge),
-    };
+  const newMarketFee = async (asset, price) => {
+    const [charge, bps] = await ctx.read("market", "feeFor", [marketAsset(ctx, asset), price, ctx.from]);
+    return { charge: BigInt(charge), bps: Number(bps) };
   };
+  const marketSettlement = (asset, price, sellerFee, buyerFee, bps = {}) => ({
+    price: money(ctx, asset, price),
+    ...(sellerFee === undefined ? {} : { sellerFee: money(ctx, asset, sellerFee), sellerReceives: money(ctx, asset, price - sellerFee) }),
+    ...(buyerFee === undefined ? {} : { buyerFee: money(ctx, asset, buyerFee), buyerPays: money(ctx, asset, price + buyerFee) }),
+    ...bps,
+  });
   const nativeFeeDetails = (amount, version, recipient, recipientBps, saved) => {
     const total = BigInt(amount), recipientAmount = total * BigInt(recipientBps) / 10000n;
     return { version, recipient, recipientBps, recipientAmount: money(ctx, "bnb", recipientAmount),
@@ -2787,6 +2787,51 @@ export async function prepare(ctx, input) {
     );
   const id = input.tokenId === undefined ? undefined : BigInt(input.tokenId);
   switch (op) {
+    case "listCelery": {
+      const target = celMarketTarget(ctx), count = BigInt(input.unitCount), unitPrice = BigInt(input.unitPriceWei);
+      must(count > 0n && unitPrice > 0n, "INPUT", "A positive whole unit count and price are required");
+      const [buyerFeeBps, sellerFeeBps] = (await Promise.all([ctx.read("celMarket", "buyerFeeBps"), ctx.read("celMarket", "sellerFeeBps")])).map(BigInt);
+      pin("expectedBuyerFeeBps", buyerFeeBps); pin("expectedSellerFeeBps", sellerFeeBps);
+      const gross = count * unitPrice, buyerFee = (gross * buyerFeeBps + 9999n) / 10000n, sellerFee = (gross * sellerFeeBps + 9999n) / 10000n;
+      details.order = { marketAddress: target, count, unitPriceWei: unitPrice, celeryAmount: money(ctx, "celery", count * 1000n * 10n ** 18n),
+        buyerFeeBps, sellerFeeBps, buyerPaysWei: gross + buyerFee, sellerReceivesWei: gross - sellerFee, treasuryFeesWei: buyerFee + sellerFee,
+        note: "Fees are saved for this listing and rounded up per fill. CELERY is escrowed; cancel returns unsold units. The approval is separate from Gateway." };
+      await payApproval("celery", target, count * 1000n * 10n ** 18n);
+      add("celMarket", "list", [count, unitPrice, buyerFeeBps, sellerFeeBps]);
+      break;
+    }
+    case "buyCelery": {
+      const target = celMarketTarget(ctx), id = BigInt(input.orderId), count = BigInt(input.unitCount);
+      must(count > 0n, "INPUT", "unitCount must be positive");
+      const order = celOrder(await ctx.read("celMarket", "orders", [id], target));
+      must(!same(order.seller, zeroAddress) && !same(order.seller, ctx.from) && BigInt(order.remainingUnits) >= count &&
+        BigInt(order.unitPrice) === BigInt(input.expectedUnitPriceWei), "STATE_CHANGED", "CELERY order changed or is not available");
+      pin("expectedSeller", order.seller); pin("expectedBuyerFeeBps", order.buyerFeeBps); pin("expectedSellerFeeBps", order.sellerFeeBps);
+      const quote = celQuote(await ctx.read("celMarket", "quote", [id, count], target));
+      must(BigInt(quote.total) <= BigInt(input.maxTotalWei), "FEE_EXCEEDED", "Buyer total exceeds maxTotalWei");
+      details.order = { id, marketAddress: target, ...order, quote, unitCount: count,
+        note: "The price and fee rates are fixed by this order; the current vault receives both BNB fees. Fee rounding is per fill." };
+      await payApproval("bnb", target, BigInt(quote.total));
+      add("celMarket", "buy", [id, count, BigInt(input.expectedUnitPriceWei), BigInt(input.maxTotalWei)], "main", target, quote.total);
+      break;
+    }
+    case "cancelCelery": {
+      const target = celMarketTarget(ctx, input.celMarketAddress), id = BigInt(input.orderId);
+      const order = celOrder(await ctx.read("celMarket", "orders", [id], target));
+      must(same(order.seller, ctx.from) && BigInt(order.remainingUnits) > 0n, "NOT_SELLER", "No open CELERY order owned by this wallet");
+      details.order = { id, marketAddress: target, ...order, celeryReturned: money(ctx, "celery", BigInt(order.remainingUnits) * 1000n * 10n ** 18n) };
+      add("celMarket", "cancel", [id], "main", target);
+      break;
+    }
+    case "claimCeleryProceeds": {
+      const target = celMarketTarget(ctx, input.celMarketAddress), to = input.to ?? ctx.from;
+      const pending = BigInt(await ctx.read("celMarket", "pendingNative", [ctx.from], target));
+      must(pending > 0n && !same(to, zeroAddress) && !same(to, target), "NO_PROCEEDS", "No withdrawable CELERY market proceeds or invalid destination");
+      pin("expectedAmountWei", pending);
+      details.claim = { marketAddress: target, to, amountWei: pending };
+      add("celMarket", "claimNative", [to, pending], "main", target);
+      break;
+    }
     case "forceReleaseExternalLock": {
       const lock = struct(await ctx.read("nft", "externalLockOf", [id]), ["locked", "lockKey", "revision", "locker"]);
       const token = await nftState(ctx, id);
@@ -3055,12 +3100,15 @@ export async function prepare(ctx, input) {
     }
     case "approveToken": {
       must(ctx.addresses[input.asset], "ASSET", `${input.asset} is not configured in this deployment`);
-      const spender = ctx.addresses[input.spender];
+      must(!input.celMarketAddress || input.spender === "celMarket", "INPUT", "celMarketAddress is only valid with the CEL market spender");
+      const spender = input.spender === "celMarket" ? celMarketTarget(ctx, input.celMarketAddress) : ctx.addresses[input.spender];
       must(spender, "DEPLOYMENT", `Approval target ${input.spender} is not configured`);
       const current = BigInt(
           await ctx.read(input.asset, "allowance", [ctx.from, spender]),
         ),
         amount = BigInt(input.amountUnits);
+      must(input.spender !== "celMarket" || same(spender, ctx.celMarket) || amount === 0n,
+        "INPUT", "A retired CEL market approval can only be revoked");
       details.approval = {
         ...money(ctx, input.asset, amount),
         spender,
@@ -3165,7 +3213,7 @@ export async function prepare(ctx, input) {
       ]);
       details.pack.holdThreshold = money(ctx, "celery", holdThreshold);
       details.pack.walletBalance = money(ctx, "celery", holdBalance);
-      must(BigInt(holdBalance) >= BigInt(holdThreshold), "PACK_LOCKED", "The wallet does not meet this pack's current CELERY holding requirement", details.pack);
+      must(BigInt(holdBalance) >= BigInt(holdThreshold), "PACK_LOCKED", `The wallet does not meet this pack's current CELERY holding requirement${ctx.celMarket ? "; inspect CELERY sell orders with includeCelMarket and buy with BNB on Market" : ""}`, details.pack);
       const day = await ctx.read("mint", "currentDay");
       const [state, allowance, extraState, extraAllowance, attempts, credits] =
         await Promise.all([
@@ -3316,7 +3364,7 @@ export async function prepare(ctx, input) {
         account: ctx.from,
         to,
         ...(await claimInfo(ctx, ctx.from, to, claimable)),
-        note: "Pull-only exit (never hookable, no approval, no value): pays the account's WHOLE claimableNative balance, which can only grow before execution",
+        note: "Pull-only exit (no approval, no value): pays the account's WHOLE claimableNative balance, which can only grow before execution",
       };
       add("treasury", "claimNative", [to]);
       break;
@@ -3472,9 +3520,14 @@ export async function prepare(ctx, input) {
       pin("expectedRevision", n.revision);
       expiry();
       details.token = n;
-      details.settlement = await fee(input.asset, BigInt(input.priceUnits));
-      const maximum = capFee(BigInt(details.settlement.fee.amountUnits));
-      if (input.asset === "bnb") details.nativeFeePolicy = await currentNativeFee(1, details.settlement.fee.amountUnits);
+      const price = BigInt(input.priceUnits), { charge, bps } = await newMarketFee(input.asset, price);
+      details.settlement = marketSettlement(input.asset, price, charge, undefined, { sellerFeeBps: bps,
+        note: "Seller fee is recalculated at settlement from the saved schedule and current CEL balance. The seller's confirmed maximum protects minimum proceeds." });
+      const maximum = capFee(charge);
+      details.settlement.sellerFeeCap = money(ctx, input.asset, maximum);
+      details.settlement.minimumSellerProceeds = money(ctx, input.asset, maximum < price ? price - maximum : 1n);
+      details.settlement.feeScheduleVersion = await ctx.read("market", "feeScheduleVersion");
+      if (input.asset === "bnb") details.nativeFeePolicy = await currentNativeFee(1, charge);
       details.authorization = "The listing authorizes this exact sale until it expires or is cancelled; revoking an NFT approval does not cancel it.";
       add("market", "listWithMaxFee", [
         id,
@@ -3505,6 +3558,7 @@ export async function prepare(ctx, input) {
       const revisions = [],
         nonces = [];
       details.purchases = [];
+      let buyerFees = 0n;
       for (let i = 0; i < ids.length; i++) {
         const n = await live(ids[i]),
           l = listing(await ctx.read("market", "listings", [ids[i]]));
@@ -3524,12 +3578,19 @@ export async function prepare(ctx, input) {
         );
         revisions.push(BigInt(l.nftRevision));
         nonces.push(BigInt(l.orderNonce));
+        const [buyerFeeValue, buyerFeeBps, sellerFeeValue, sellerCap] = await ctx.read("market", "quoteListingBuyerFee", [ids[i], ctx.from]);
+        const sellerFee = BigInt(sellerFeeValue);
+        must(sellerFee <= BigInt(sellerCap), "FEE_EXCEEDED", "The seller's current fee exceeds their listing cap; the seller must update the order");
+        const feeScheduleVersion = await ctx.read("market", "listingFeeScheduleVersion", [ids[i]]);
+        const buyerFee = BigInt(buyerFeeValue);
+        buyerFees += buyerFee;
         details.purchases.push({
           token: n,
           listing: l,
-          settlement: await fee(input.asset, prices[i], await ctx.read("market", "listingFee", [ids[i]])),
+          settlement: marketSettlement(input.asset, prices[i], sellerFee, buyerFee,
+            { buyerFeeBps: Number(buyerFeeBps), sellerFeeCap: money(ctx, input.asset, BigInt(sellerCap)), feeScheduleVersion }),
         });
-        if (input.asset === "bnb") details.purchases[i].nativeFeePolicy = await savedMarketNativeFee("listing", ids[i], details.purchases[i].settlement.fee.amountUnits);
+        if (input.asset === "bnb") details.purchases[i].nativeFeePolicy = await savedMarketNativeFee("listing", ids[i], sellerFee + buyerFee);
       }
       if (op === "buy") {
         pin("expectedRevision", revisions[0]);
@@ -3538,16 +3599,19 @@ export async function prepare(ctx, input) {
         pin("expectedRevisions", revisions);
         pin("expectedOrderNonces", nonces);
       }
-      if (input.asset === "celery") await gatewayApproval(prices.reduce((a, b) => a + b, 0n));
-      else await payApproval("bnb", ctx.addresses.market, prices.reduce((a, b) => a + b, 0n));
+      const maximum = capFee(buyerFees), totalPayment = prices.reduce((a, b) => a + b, 0n) + buyerFees;
+      details.totalBuyerFee = money(ctx, input.asset, buyerFees);
+      details.totalBuyerPayment = money(ctx, input.asset, totalPayment);
+      if (input.asset === "celery") await gatewayApproval(totalPayment);
+      else await payApproval("bnb", ctx.addresses.market, totalPayment);
       add(
         "market",
         op,
         op === "buy"
-          ? [id, marketAsset(ctx, input.asset), prices[0], revisions[0], nonces[0]]
-          : [marketAsset(ctx, input.asset), ids, prices, revisions, nonces],
+          ? [id, marketAsset(ctx, input.asset), prices[0], revisions[0], nonces[0], maximum]
+          : [marketAsset(ctx, input.asset), ids, prices, revisions, nonces, maximum],
         "main", ctx.addresses.market,
-        input.asset === "bnb" ? prices.reduce((a, b) => a + b, 0n) : 0n,
+        input.asset === "bnb" ? totalPayment : 0n,
       );
       break;
     }
@@ -3562,11 +3626,18 @@ export async function prepare(ctx, input) {
       pin("expectedRevision", n.revision);
       expiry();
       details.token = n;
-      details.settlement = await fee(input.asset, BigInt(input.priceUnits));
-      const maximum = capFee(BigInt(details.settlement.fee.amountUnits));
-      if (input.asset === "bnb") details.nativeFeePolicy = await currentNativeFee(1, details.settlement.fee.amountUnits);
-      if (input.asset === "celery") await gatewayApproval(BigInt(input.priceUnits));
-      else await payApproval("bnb", ctx.addresses.market, BigInt(input.priceUnits));
+      const price = BigInt(input.priceUnits), { charge, bps } = await newMarketFee(input.asset, price);
+      details.settlement = marketSettlement(input.asset, price, undefined, charge, { buyerFeeBps: bps });
+      const maximum = capFee(charge), terms = await ctx.read("market", "feeSchedule");
+      const ceiling = (price * BigInt(terms[2]) + 9999n) / 10000n;
+      const reservedFee = maximum < ceiling ? maximum : ceiling, totalPayment = price + reservedFee;
+      details.settlement.maxBuyerFee = money(ctx, input.asset, reservedFee);
+      details.settlement.totalEscrow = money(ctx, input.asset, totalPayment);
+      details.settlement.feeScheduleVersion = await ctx.read("market", "feeScheduleVersion");
+      details.settlement.note = "At acceptance, the buyer fee is recalculated against the saved schedule. This offer's own CEL escrow counts towards its buyer's CEL balance; unused reserved fee is refunded. If the fee exceeds the cap, the offer cannot settle.";
+      if (input.asset === "bnb") details.nativeFeePolicy = await currentNativeFee(1, charge);
+      if (input.asset === "celery") await gatewayApproval(totalPayment);
+      else await payApproval("bnb", ctx.addresses.market, totalPayment);
       add("market", "makeOfferWithMaxFee", [
         id,
         marketAsset(ctx, input.asset),
@@ -3574,7 +3645,7 @@ export async function prepare(ctx, input) {
         BigInt(input.expiry),
         BigInt(n.revision),
         maximum,
-      ], "main", ctx.addresses.market, input.asset === "bnb" ? BigInt(input.priceUnits) : 0n);
+      ], "main", ctx.addresses.market, input.asset === "bnb" ? totalPayment : 0n);
       break;
     }
     case "acceptOffer":
@@ -3598,8 +3669,16 @@ export async function prepare(ctx, input) {
           "STATE_CHANGED",
           "NFT changed since the offer",
         );
-        details.settlement = await fee(assetKey(ctx, o.asset), BigInt(o.price), await ctx.read("market", "offerFee", [oid]));
-        if (same(o.asset, zeroAddress)) details.nativeFeePolicy = await savedMarketNativeFee("offer", oid, details.settlement.fee.amountUnits);
+        const [buyerFeeValue, buyerFeeBps] = await ctx.read("market", "quoteOfferBuyerFee", [oid]);
+        const buyerFee = BigInt(buyerFeeValue), buyerCap = BigInt(await ctx.read("market", "offerMaxBuyerFee", [oid]));
+        must(buyerFee <= buyerCap, "FEE_EXCEEDED", "The buyer's current fee exceeds the offer cap; the buyer must update the offer");
+        const [quotedSellerFee, sellerFeeBps] = await ctx.read("market", "quoteOfferSellerFee", [oid, ctx.from]);
+        const sellerFee = BigInt(quotedSellerFee);
+        details.settlement = marketSettlement(assetKey(ctx, o.asset), BigInt(o.price), sellerFee, buyerFee,
+          { sellerFeeBps: Number(sellerFeeBps), buyerFeeBps: Number(buyerFeeBps), buyerFeeCap: money(ctx, assetKey(ctx, o.asset), buyerCap),
+            buyerRefund: money(ctx, assetKey(ctx, o.asset), buyerCap - buyerFee),
+            feeScheduleVersion: await ctx.read("market", "offerFeeScheduleVersion", [oid]) });
+        if (same(o.asset, zeroAddress)) details.nativeFeePolicy = await savedMarketNativeFee("offer", oid, sellerFee + buyerFee);
         details.authorization = "Accepting this offer authorizes only this sale; no separate NFT approval is required.";
       } else
         must(
@@ -3608,7 +3687,7 @@ export async function prepare(ctx, input) {
           "Only the buyer may cancel a current offer before expiry; refunds always return to that buyer",
         );
       if (op === "cancelOffer") reprepareInput.marketAddress = target;
-      add("market", op, [oid], "main", target);
+      add("market", op, op === "acceptOffer" ? [oid, capFee(BigInt(details.settlement.sellerFee.amountUnits))] : [oid], "main", target);
       break;
     }
     case "transfer": {
@@ -3758,7 +3837,7 @@ export async function prepare(ctx, input) {
       } catch (e) {
         s.simulation = {
           status: "failed",
-          error: (await hookRevert(ctx, op, s, e)) ?? errorInfo(e, "SIMULATION_FAILED"),
+          error: ((ARENA_OPERATIONS.has(op) || op === "requestUnifiedReforge") ? battleError(e) : null) ?? errorInfo(e, "SIMULATION_FAILED"),
         };
       }
     s.actionable = s.simulation.status === "passed";
@@ -4014,15 +4093,12 @@ export async function verifyRoutedFee(ctx, events, { module, id, amount, expecte
     same(e.args.asset, ctx.addresses.celery) && same(e.args.amount, protocol));
   const vaultFlowValid = !ctx.addresses.vault || (protocol === 0n ? forwards.length === 0 :
     forwards.length === 1 && tokenFlow(ctx.addresses.treasury, forwards[0].args.vault) === protocol);
-  const reserved = section.filter((e) => e.contract === "gateway" && e.eventName === "WheelFeeReserved" && same(e.args.source, spec.gatewaySource) && same(e.args.id, id));
-  const reserveValid = spec.retainedInPool ? reserved.length === 0
-    : wheel === 0n ? reserved.length === 0 : reserved.length === 1 && same(reserved[0].args.amount, wheel);
   const fundingEvents = after.filter((e) => e.contract === "gateway" && ["WheelFeeFunded", "WheelFeeFundingDeferred"].includes(e.eventName) && same(e.args.source, spec.gatewaySource));
-  let fundingValid = spec.retainedInPool ? fundingEvents.length === 0 : fundingEvents.length <= 1;
-  let wheelFunding = spec.retainedInPool ? "retained-in-pool" : "reserved-or-already-deferred";
+  let fundingValid = spec.retainedInPool || wheel === 0n ? fundingEvents.length === 0 : fundingEvents.length === 1;
+  let wheelFunding = spec.retainedInPool ? "retained-in-pool" : "none";
   if (!spec.retainedInPool && fundingEvents.length === 1) {
     const funding = fundingEvents[0], f = funding.args;
-    fundingValid = BigInt(f.amount) >= wheel;
+    fundingValid = fundingValid && BigInt(f.amount) === wheel;
     if (funding.eventName === "WheelFeeFunded") {
       wheelFunding = "funded";
       fundingValid = fundingValid && !!ctx.addresses.wheel && same(f.wheel, ctx.addresses.wheel) &&
@@ -4045,7 +4121,7 @@ export async function verifyRoutedFee(ctx, events, { module, id, amount, expecte
     (module === "tasks" ? tokenFlow(collector, feeGateway) === 0n : tokenFlow(collector, feeGateway) === total - (spec.retainedInPool ? wheel : 0n)) &&
     tokenFlow(feeGateway, zeroAddress) === burned &&
     tokenFlow(feeGateway, ctx.addresses.treasury) === protocol &&
-    reserveValid && vaultFlowValid &&
+    vaultFlowValid &&
     count(section, "treasury", "DirectGameFeeRecorded", treasuryMatch) === 1 && escrowValid && fundingValid;
   return { verified, source: spec.gatewaySource, collector, id, version: d.version, amount: total,
     burnBps, wheelBps, burned, wheelAmount: wheel, protocolAmount: protocol, wheelFunding };
@@ -4130,6 +4206,7 @@ export async function receipt(ctx, input) {
     Object.entries(ctx.addresses).map(([k, a]) => [a.toLowerCase(), k]),
   );
   for (const oldMarket of ctx.marketHistory ?? []) recognized.set(oldMarket.toLowerCase(), "market");
+  for (const oldMarket of ctx.celMarketHistory ?? []) recognized.set(oldMarket.toLowerCase(), "celMarket");
   recognized.set(receiptRandom.toLowerCase(), "random");
   recognized.set(receiptQueue.toLowerCase(), "settlementQueue");
   const decode = (log) => {
@@ -4187,6 +4264,7 @@ export async function receipt(ctx, input) {
     (key && QUEUED_CONTRACT[call?.functionName] === key)
       || (key === "market" && ["buy", "makeOffer", "makeOfferWithMaxFee"].includes(call?.functionName) && same(call.args[1], zeroAddress))
       || (key === "market" && call?.functionName === "buyBatch" && same(call.args[0], zeroAddress))
+      || (key === "celMarket" && call?.functionName === "buy")
       ? true
       : tx.value === 0n,
   );
@@ -4314,7 +4392,9 @@ export async function receipt(ctx, input) {
     });
     if (sales.length !== 1) return false;
     const e = sales[0].args;
-    if (!eq(e.fee, order.fee)) return false;
+    const fees = find("market", "SaleFees", (f) => eq(f.tokenId, id) && eq(f.seller, e.seller) && eq(f.buyer, buyer));
+    if (!fees || !eq(e.fee, BigInt(fees.sellerFee) + BigInt(fees.buyerFee)) ||
+        BigInt(fromEscrow ? fees.buyerFee : fees.sellerFee) > BigInt(order.maxFee)) return false;
     const wheelEvent = find("market", "MarketWheelFee", (w) => eq(w.tokenId, id));
     let feeValid;
     if (BigInt(e.fee) === 0n) feeValid = !!wheelEvent && eq(wheelEvent.wheelShareBps, 0) && eq(wheelEvent.amount, 0);
@@ -4335,15 +4415,19 @@ export async function receipt(ctx, input) {
           ((record.eventName === "CeleryPaymentRouted" && eq(record.args.collector, ctx.addresses.market) && eq(record.args.payer, buyer)) ||
            (record.eventName === "NativePaymentRouted" && eq(record.args.source, 1) && eq(record.args.payer, buyer) && eq(record.args.id, id))))
       : same(asset, zeroAddress)
-        ? gatewayNativePayment(1, buyer, id, price, segment)
-        : gatewayCeleryPayment(ctx.addresses.market, buyer, price, segment);
+        ? gatewayNativePayment(1, buyer, id, BigInt(price) + BigInt(fees.buyerFee), segment)
+        : gatewayCeleryPayment(ctx.addresses.market, buyer, BigInt(price) + BigInt(fees.buyerFee), segment);
+    const refund = fromEscrow ? BigInt(order.maxFee) - BigInt(fees.buyerFee) : 0n;
+    const refundValid = refund === 0n || (same(asset, zeroAddress) ? nativeDelivered(buyer, refund, segment) :
+      segment.some((record) => record.contract === assetKey(ctx, asset) && record.eventName === "Transfer" &&
+        eq(record.args.from, ctx.addresses.market) && eq(record.args.to, buyer) && eq(record.args.value, refund)));
     return (
-      BigInt(e.fee) < BigInt(price) &&
+      BigInt(fees.sellerFee) < BigInt(price) && BigInt(fees.buyerFee) < BigInt(price) &&
       nftTransfer(id, e.seller, buyer) &&
-      feeValid && principalValid &&
-      (same(asset, zeroAddress) ? nativeDelivered(e.seller, BigInt(price) - BigInt(e.fee), segment) :
-        (BigInt(price) === BigInt(e.fee) || segment.filter((record) => record.contract === assetKey(ctx, asset) && record.eventName === "Transfer" &&
-          eq(record.args.from, ctx.addresses.market) && eq(record.args.to, e.seller) && eq(record.args.value, BigInt(price) - BigInt(e.fee))).length === 1))
+      feeValid && principalValid && refundValid &&
+      (same(asset, zeroAddress) ? nativeDelivered(e.seller, BigInt(price) - BigInt(fees.sellerFee), segment) :
+        segment.filter((record) => record.contract === assetKey(ctx, asset) && record.eventName === "Transfer" &&
+          eq(record.args.from, ctx.addresses.market) && eq(record.args.to, e.seller) && eq(record.args.value, BigInt(price) - BigInt(fees.sellerFee))).length === 1)
     );
   };
   // A successful purchase deletes its listing and fee snapshot. Read the prior
@@ -4353,15 +4437,15 @@ export async function receipt(ctx, input) {
   const listingSnapshot = async (id, asset, price, revision, nonce) => {
     try {
       const at = r.blockNumber - 1n;
-      const [raw, fee, version] = await Promise.all([
+      const [raw, maxFee, version] = await Promise.all([
         ctx.read("market", "listings", [id], ctx.addresses.market, at),
-        ctx.read("market", "listingFee", [id], ctx.addresses.market, at),
+        ctx.read("market", "listingMaxSellerFee", [id], ctx.addresses.market, at),
         ctx.read("market", "listingFeePolicyVersion", [id], ctx.addresses.market, at),
       ]);
       const l = listing(raw);
       if (!eq(l.asset, asset) || !eq(l.price, price) || !eq(l.nftRevision, revision) || !eq(l.orderNonce, nonce)) return null;
       const terms = same(asset, zeroAddress) ? struct(await ctx.read("market", "listingNativeFeeTerms", [id], ctx.addresses.market, at), ["recipient", "recipientBps"]) : undefined;
-      return { fee, version, terms };
+      return { maxFee, version, terms };
     } catch (e) { if (historicalStateUnavailable(e)) throw e; return null; }
   };
   const wheelPayoutAccounting = (req, paid, terms, wheelAmount) => {
@@ -5141,6 +5225,32 @@ export async function receipt(ctx, input) {
     }
     if (key === "nft" && ["safeTransferFrom", "transferFrom"].includes(fn))
       effects = nftTransfer(a[2], a[0], a[1]);
+    if (key === "celMarket") {
+      if (fn === "list") {
+        const listed = events.find((e) => e.contract === "celMarket" && same(e.address, tx.to) && e.eventName === "Listed" && same(e.args.seller, tx.from))?.args;
+        effects = !!listed && eq(listed.units, a[0]) && eq(listed.unitPrice, a[1]) &&
+          eq(listed.buyerFeeBps, a[2]) && eq(listed.sellerFeeBps, a[3]) &&
+          transfer("celery", tx.from, tx.to, BigInt(a[0]) * 1000n * 10n ** 18n);
+      }
+      if (fn === "cancel") {
+        const cancelled = events.find((e) => e.contract === "celMarket" && same(e.address, tx.to) && e.eventName === "Cancelled" && eq(e.args.orderId, a[0]) && same(e.args.seller, tx.from))?.args;
+        effects = !!cancelled && transfer("celery", tx.to, tx.from, BigInt(cancelled.returnedUnits) * 1000n * 10n ** 18n);
+      }
+      if (fn === "buy") {
+        const filled = events.find((e) => e.contract === "celMarket" && same(e.address, tx.to) && e.eventName === "Filled" && eq(e.args.orderId, a[0]) && same(e.args.buyer, tx.from))?.args;
+        const order = celOrder(await ctx.read("celMarket", "orders", [a[0]], tx.to, r.blockNumber));
+        if (filled) {
+          const gross = BigInt(a[1]) * BigInt(a[2]);
+          const buyerFee = (gross * BigInt(order.buyerFeeBps) + 9999n) / 10000n;
+          const sellerFee = (gross * BigInt(order.sellerFeeBps) + 9999n) / 10000n;
+          effects = eq(filled.seller, order.seller) && eq(order.unitPrice, a[2]) && eq(filled.units, a[1]) &&
+            eq(filled.gross, gross) && eq(filled.buyerFee, buyerFee) && eq(filled.sellerFee, sellerFee) &&
+            BigInt(tx.value) === gross + buyerFee && BigInt(tx.value) <= BigInt(a[3]) &&
+            transfer("celery", tx.to, tx.from, BigInt(a[1]) * 1000n * 10n ** 18n);
+        }
+      }
+      if (fn === "claimNative") effects = has("celMarket", "NativeClaimed", (e) => eq(e.seller, tx.from) && eq(e.to, a[0]) && eq(e.amount, a[1]) && BigInt(e.amount) > 0n, tx.to);
+    }
     if (key === "market") {
       if (["list", "listWithMaxFee"].includes(fn))
         effects = has(
@@ -5161,31 +5271,36 @@ export async function receipt(ctx, input) {
         );
       if (fn === "buy") {
         const order = await listingSnapshot(a[0], a[1], a[2], a[3], a[4]);
-        effects = !!order && BigInt(tx.value) === (same(a[1], zeroAddress) ? BigInt(a[2]) : 0n) && await sale(a[0], tx.from, a[1], a[2], undefined, false, order);
+        const fees = find("market", "SaleFees", (f) => eq(f.tokenId, a[0]) && eq(f.buyer, tx.from));
+        effects = !!order && !!fees && BigInt(fees.buyerFee) <= BigInt(a[5]) &&
+          BigInt(tx.value) === (same(a[1], zeroAddress) ? BigInt(a[2]) + BigInt(fees.buyerFee) : 0n) &&
+          await sale(a[0], tx.from, a[1], a[2], undefined, false, order);
       }
       if (fn === "buyBatch") {
-        effects = BigInt(tx.value) === (same(a[0], zeroAddress) ? a[2].reduce((s, v) => s + BigInt(v), 0n) : 0n);
+        const fees = a[1].map(id => find("market", "SaleFees", (f) => eq(f.tokenId, id) && eq(f.buyer, tx.from)));
+        const buyerFees = fees.reduce((sum, f) => sum + BigInt(f?.buyerFee ?? 0), 0n);
+        effects = fees.every(Boolean) && buyerFees <= BigInt(a[5]) && BigInt(tx.value) ===
+          (same(a[0], zeroAddress) ? a[2].reduce((s, v) => s + BigInt(v), buyerFees) : 0n);
         for (const [i, id] of a[1].entries()) {
           const order = await listingSnapshot(id, a[0], a[2][i], a[3][i], a[4][i]);
           effects = effects && !!order && await sale(id, tx.from, a[0], a[2][i], undefined, false, order);
         }
       }
-      if (["makeOffer", "makeOfferWithMaxFee"].includes(fn))
-        effects =
-          has(
-            "market",
-            "OfferMade",
-            (e) =>
+      if (["makeOffer", "makeOfferWithMaxFee"].includes(fn)) {
+        const made = find("market", "OfferMade", (e) =>
               eq(e.tokenId, a[0]) &&
               eq(e.buyer, tx.from) &&
               eq(e.asset, a[1]) &&
               eq(e.price, a[2]) &&
               eq(e.expiry, a[3]) &&
-              eq(e.revision, a[4]),
-          ) &&
+              eq(e.revision, a[4]));
+        const maxBuyerFee = made ? BigInt(await ctx.read("market", "offerMaxBuyerFee", [made.offerId], ctx.addresses.market, r.blockNumber)) : 0n;
+        const total = BigInt(a[2]) + maxBuyerFee;
+        effects = !!made && maxBuyerFee <= BigInt(a[5]) &&
           (same(a[1], zeroAddress)
-            ? BigInt(tx.value) === BigInt(a[2]) && gatewayNativePayment(1, tx.from, a[0], a[2])
-            : BigInt(tx.value) === 0n && gatewayCeleryPayment(ctx.addresses.market, tx.from, a[2]));
+            ? BigInt(tx.value) === total && gatewayNativePayment(1, tx.from, a[0], total)
+            : BigInt(tx.value) === 0n && gatewayCeleryPayment(ctx.addresses.market, tx.from, total));
+      }
       if (fn === "acceptOffer" || fn === "cancelOffer") {
         const sourceMarket = tx.to;
         const o = offer(
@@ -5198,20 +5313,22 @@ export async function receipt(ctx, input) {
           ),
         );
         const order = fn === "acceptOffer" ? {
-          fee: await ctx.read("market", "offerFee", [a[0]], ctx.addresses.market, r.blockNumber),
+          maxFee: await ctx.read("market", "offerMaxBuyerFee", [a[0]], ctx.addresses.market, r.blockNumber),
           version: await ctx.read("market", "offerFeePolicyVersion", [a[0]], ctx.addresses.market, r.blockNumber),
           terms: same(o.asset, zeroAddress) ? struct(await ctx.read("market", "offerNativeFeeTerms", [a[0]], ctx.addresses.market, r.blockNumber), ["recipient", "recipientBps"]) : undefined,
         } : undefined;
+        const maxBuyerFee = BigInt(await ctx.read("market", "offerMaxBuyerFee", [a[0]], sourceMarket, r.blockNumber));
+        const fees = fn === "acceptOffer" ? find("market", "SaleFees", (f) => eq(f.tokenId, o.tokenId) && eq(f.seller, tx.from)) : undefined;
         effects =
           fn === "acceptOffer"
-            ? has("market", "OfferAccepted", (e) => eq(e.offerId, a[0])) &&
+            ? !!fees && BigInt(fees.sellerFee) <= BigInt(a[1]) && has("market", "OfferAccepted", (e) => eq(e.offerId, a[0])) &&
               await sale(o.tokenId, o.buyer, o.asset, o.price, tx.from, true, order)
             : has("market", "OfferCancelled", (e) => eq(e.offerId, a[0]), sourceMarket) &&
-              (same(o.asset, zeroAddress) ? nativeDelivered(o.buyer, o.price, events, sourceMarket) : transfer(
+              (same(o.asset, zeroAddress) ? nativeDelivered(o.buyer, BigInt(o.price) + maxBuyerFee, events, sourceMarket) : transfer(
                 assetKey(ctx, o.asset),
                 sourceMarket,
                 o.buyer,
-                o.price,
+                BigInt(o.price) + maxBuyerFee,
               ));
       }
     }
@@ -6416,7 +6533,7 @@ export const HELP = {
   deployment: "/deployment.json",
   output:
     "One JSON result; ok means command completion, not transaction success. Receipt success requires verified=true.",
-  feeRouting: "Celery Gateway receives gameplay CEL and BNB. User liabilities remain in GameTreasury escrow or Market; each settled protocol share moves into the separately owned TreasuryVault. The wheel's own fee share stays in its pool; Gateway recipient claims remain separate from user refunds.",
+  feeRouting: "Celery Gateway receives gameplay CEL and BNB. User liabilities remain in GameTreasury, the NFT Market or the independent CELERY Market; the latter sends both BNB trading fees directly to the current TreasuryVault. The wheel's own fee share stays in its pool; Gateway recipient claims remain separate from user refunds.",
   commands: {
     inspect: {
       optional: [
@@ -6426,6 +6543,7 @@ export const HELP = {
         "tokenIds",
         "includeAttributes",
         "includeFeeSources",
+        "includeCelMarket", "celMarketAddress", "celMarketCursor", "celMarketSellerCursor", "celMarketLimit",
         "mintRequestIds",
         "reforgeRequestIds",
         "upgradeRequestIds",
@@ -6503,18 +6621,18 @@ export const HELP = {
     },
   },
   constraints: [
-    "Arena EXIT never invokes ActionHook or agent gate. LADDER gates only create/accept; donate is hooked but not gated. CELERY BlacklistHook can block transfers to/from a blacklisted player; it never blocks internal credit settlement or NFT unlock",
+    "Arena exits do not require an agent gate. LADDER gates only create/accept; donation is not gated.",
     "Arena ENTRY requires explicit opt-in: negative expected cash value; ranking rewards are a lottery. Fees are 5/10/15/20 CELERY at XP tiers 600/960/1020/1080; same-tier matching and one active match per address across seasons",
     "Arena requires a separate user-authorized NFT lock-only permission. It grants no transfer permission; revocation does not prevent an existing lock from being released. Anyone can release an external lock after 14 days.",
     "prepare pins expectedTier, expectedRevisions and maxFeeUnits. A changed tier/revision requires inspection and a fresh authorization; queue never increases the budget silently",
     "Four season trees bind chain, season contract, seasonId, tier, index, player and XP. Missing tree data is DA_UNAVAILABLE; a correct local root cannot prove an arbitrary unpublished malicious root",
     "Unified reforge protects the selected fields and rerolls the rest together; P and the current battle-stat total stay fixed. Externally locked cards cannot reforge, upgrade, fuse, transfer or list",
 
-    "No signing, broadcast, private keys, credentials or arbitrary targets; Gateway gameplay may request one reusable unlimited CEL approval after explicit wallet confirmation. Approval is revocable, and old approvals persist until revoked separately. An upgrade can change Gateway behavior; budgets constrain intended payments, not the allowance.",
+    "No signing, broadcast, private keys, credentials or arbitrary targets; Gateway gameplay may request one reusable unlimited CEL approval after explicit wallet confirmation. The independent CELERY market requests a separate exact approval for escrow. Each approval is revocable. An upgrade can change Gateway behavior; budgets constrain intended payments, not the allowance.",
     "With queued-block, purchase authorizes automatic opening; the queue settles draws, reforge, upgrades, fusion and wheel after the fixed future block. No refund or reroll. Block producers can influence the hash; monitor keeper availability.",
     "prepare reports a fixed-block gas estimate, current gas price and advisory limit for queued entries; these can change, and gasLimit is never silently passed to the Binance wallet",
     "inspect includeAttributes=true requires 1-20 explicit tokenIds and reads their bounded extension attributes through GameNFT; owner-controlled attribute code can be upgraded after a delay",
-    "Money inputs are raw decimal strings for the selected asset; timestamps are Unix seconds; native value is a raw wei string copied from the prepared transaction (nonzero for BNB draws)",
+    "Money inputs are raw decimal strings for the selected asset; timestamps are Unix seconds; native value is a raw wei string copied from the prepared transaction (nonzero for BNB draws and CELERY market purchases)",
     "Preserve reprepareInput after every cancellation or approval prerequisite",
     "Production chain56: use a user-controlled wallet and confirm transactions. Binance Agentic Wallet uses official baw preflight and real preview->execute; local31337 uses separate test signers only",
     "Draws pay oracle-priced BNB. Extra credits can be bought in CELERY or claimed from invitations; both expire at the next UTC midnight. Bought counts purchases only. Freeze day/version/nonce/proof and fee caps. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
@@ -6530,11 +6648,10 @@ export const HELP = {
     "Register once with a permanent parentCode before a qualifying draw; a registered code is required. Each bound invitee counts at most once after a completed draw. Default one invitee earns one draw credit; the group size and credits are configurable.",
     "claimInviteCredits claims all accumulated credits, valid on the current UTC day; draws still cost BNB. syncInvitee can retry a missed qualifying notification. Fusion has no invitation commission.",
     "NFT base values use0.01 CELERY steps and render with two decimals; CELERY remains18 decimals. Preserve raw integer amounts and never round ERC20 calldata to display precision",
-    "No v3 redemption/Used/expectedNonce or round price/successBps parameters; Fusion burns NFTs and mints CELERY",
+    "Fusion burns NFTs and mints CELERY",
     "CelWheel spin and spinBatch reuse current Celery Gateway allowance or prepare an unlimited CELERY allowance for explicit wallet confirmation. Each request settles FIFO using its actual pool; the spin budget is stake times count. Queued spins cannot be refunded.",
-    "claimNative([to]) pulls the caller's WHOLE Treasury claimableNative (deferred BNB market refunds and payouts): no approval, no value, an exit that is never hookable, only the credited account can claim and `to` may be any address. It must have claimableNative>0 (NOTHING_TO_CLAIM); details.claim carries claimableWei, estimatedGasWei, worthClaiming (claimable >= 2x estimated gas) and a warning below the threshold, which is advisory only",
+    "claimNative([to]) pulls the caller's WHOLE Treasury claimableNative (deferred BNB market refunds and payouts): no approval, no value, only the credited account can claim and `to` may be any address. It must have claimableNative>0 (NOTHING_TO_CLAIM); details.claim carries claimableWei, estimatedGasWei, worthClaiming (claimable >= 2x estimated gas) and a warning below the threshold, which is advisory only",
     "claimGatewayNative([to]) pulls the original recipient's whole Celery Gateway nativeClaimable balance; this is distinct from Treasury claimNative. It is a separate wallet-authorized transaction, with the same advisory gas comparison.",
-    "A reverted simulation of a hookable ENTRY with no contract-defined business error, while an owner-set actionHook is installed, is reported as simulation.error.code=HOOK_REVERT (originalCode kept): treat as not allowed right now, never loop or route around it",
     "plan, queue and advise are read-only planners bound to one block (queue is plan expanded into a to-do list; steps whose input depends on an earlier result carry input:null and must be replanned): plan honors budget (default zero spend, only free actions) and only lists actions that passed a prepare dry run; advise reports fusion sets, missing positions and EV numbers with an assumptions field, never guesses an EV that the rules config cannot support",
   ],
 };

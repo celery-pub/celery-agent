@@ -3,7 +3,7 @@
   "product": "Celery",
   "independentProject": true,
   "binanceEndorsement": false,
-  "configurationStatus": "candidate; final model and implementation evidence must pass before freeze",
+  "configurationStatus": "BSC deployment recorded; live settings may change and addresses and source require independent verification",
   "skill": "/agent/celery/SKILL.md",
   "deployment": "/deployment.json",
   "requiredDeploymentSchema": 4,
@@ -19,7 +19,6 @@
     "reforge",
     "fusion",
     "market",
-    "vrf",
     "upgrade",
     "gameplayRegistry",
     "controllerGuard",
@@ -37,12 +36,12 @@
     "coreUpgradeManager",
     "tasks",
     "vault",
+    "celMarket",
     "arena",
     "arenaRandom",
     "arenaVrf",
     "season",
     "battleRules",
-    "blacklistHook",
     "ladderBook",
     "gate",
     "registry"
@@ -70,6 +69,7 @@
     "upgrade",
     "fusion",
     "market",
+    "celMarket",
     "wheel",
     "wheelStatistics",
     "oracle",
@@ -79,10 +79,8 @@
     "arena",
     "season",
     "battleRules",
-    "blacklistHook",
     "ladderBook",
     "aggregator",
-    "vrf",
     "gate",
     "registry",
     "arenaVrf"
@@ -100,7 +98,7 @@
       "queue",
       "advise"
     ],
-    "operationCount": 45,
+    "operationCount": 49,
     "defaultBaseUrl": "http://127.0.0.1:5174",
     "readPrepareOnly": true,
     "acceptsPrivateKeys": false,
@@ -170,11 +168,11 @@
     "mcp": "/agent/celery/references/mcp.md",
     "quickstart": "/agent/celery/references/quickstart.md"
   },
-  "randomness": "queued-block commits each request to a fixed future block. A funded keeper or any user can trigger settlement for the original player; wheel jobs are FIFO and other jobs may settle independently; direct finishes, refunds and rerolls are unavailable. Validators can influence the hash; a blocked wheel head, keeper or historical RPC outage can delay settlement. vrf is a compatibility alias for random.",
+  "randomness": "queued-block commits each request to a fixed future block. A funded keeper or any user can trigger settlement for the original player; wheel jobs are FIFO and other jobs may settle independently; direct finishes, refunds and rerolls are unavailable. Validators can influence the hash; a blocked wheel head, keeper or historical RPC outage can delay settlement. The experimental arena uses a separate randomness source.",
   "transport": {
     "relativeRPC": "Resolve deployment.rpcUrl against baseUrl origin; /rpc remains same-origin",
     "snapshot": "read/simulate at fixed block; preserve reprepareInput across prerequisites",
-    "money": "decimal strings in selected asset raw units; BNB draws and BNB market purchases or offers carry native value in wei, while other operations send zero",
+    "money": "decimal strings in selected asset raw units; BNB draws, NFT market purchases or offers and CELERY market purchases carry native value in wei",
     "directRPC": "Set CELERY_AGENT_DEPLOYMENT_FILE, CELERY_AGENT_ABI_FILE and CELERY_AGENT_RPC_URL; omit baseUrl and CELERY_BASE_URL. A reviewed deployment snapshot, compatible ABI and an independent RPC replace the game site; validate live bindings and refresh the snapshot after changes."
   },
   "networks": {
@@ -290,9 +288,8 @@
       "bountyCapRaw": "2000000000000000000000"
     },
     "linearCurve": "floor(D/(n*(n+1)/2)) * (n-index)",
-    "exitsNeverActionHooked": true,
+    "exitsIgnoreEntryPauses": true,
     "entryOptIn": true,
-    "blacklist": "CELERY transfers only; credit settlement and NFT unlock remain available",
     "seasonFiles": "/api/arena/seasons/{seasonId}/tiers/{tier}"
   },
   "recycle": {
@@ -397,7 +394,8 @@
           1000,
           400,
           100
-        ]
+        ],
+        "initialRoundSupply": 1000000
       },
       {
         "tier": 1,
@@ -410,20 +408,22 @@
           2200,
           1050,
           250
-        ]
+        ],
+        "initialRoundSupply": 1000000
       },
       {
         "tier": 2,
         "name": "Premium",
         "regularUsdRaw": "2500000000000000000",
-        "initialHoldThresholdCeleryRaw": "2000000000000000000000",
+        "initialHoldThresholdCeleryRaw": "10000000000000000000000",
         "qualityWeights": [
           0,
           2000,
           4100,
           3100,
           800
-        ]
+        ],
+        "initialRoundSupply": 1000000
       }
     ],
     "sharedDiscountsAndQuota": true,

@@ -8,7 +8,7 @@ Agents should use these tools and direct RPC instead of automating the game UI. 
 
 ## Tools
 
-All tools are annotated `readOnlyHint:true`, `destructiveHint:false`. Results come back as JSON text plus `structuredContent`; `isError:true` carries the CLI's own `error.code`/`message` (for example `INPUT`, `NOTHING_TO_CLAIM`, `HOOK_REVERT`) or one of the server codes below.
+All tools are annotated `readOnlyHint:true`, `destructiveHint:false`. Results come back as JSON text plus `structuredContent`; `isError:true` carries the CLI's own `error.code`/`message` (for example `INPUT`, `NOTHING_TO_CLAIM`, `ActionPaused`) or one of the server codes below.
 
 | Tool | Input | Purpose |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ Required fields of `celery_prepare` depend on the operation: call `celery_operat
 
 For batch task claims, pass `operation:"claimTasks"` and an explicit `input.taskIds` array. The client pins `expectedDay`; it does not add self-attested tasks. Verify every task receipt event before reporting success. For supported CEL gameplay, the prepared allowance target is Celery Gateway; an unlimited allowance is reusable and separately revocable, while the user's budget covers actual requested spends. An unlimited approval to the upgradeable Gateway carries authorization risk.
 
-For every daily task, `inspect.account.tasks[].eligible` means the task is unclaimed and meets its on-chain eligibility conditions for the current UTC day. It does not include action pauses, hooks or gas, and self-attestation is not proof that an external action occurred.
+For every daily task, `inspect.account.tasks[].eligible` means the task is unclaimed and meets its on-chain eligibility conditions for the current UTC day. It does not include action pauses or gas, and self-attestation is not proof that an external action occurred.
 
 For queued-block, the keeper normally settles requests; the catalog has no direct gameplay completion or refund operations. The optional user-paid queue trigger is not a CLI/MCP operation: use the authorized direct-RPC and official-wallet flow in [quickstart](quickstart.md#optional-manual-queue-trigger).
 

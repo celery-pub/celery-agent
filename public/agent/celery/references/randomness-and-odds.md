@@ -2,7 +2,7 @@
 
 > Current gameplay parameters can change after deployment. Numeric examples below are initial candidate defaults unless explicitly stated otherwise. Read live quotes and parameter getters before a new request; inspect the saved request version and fee terms when verifying settlement. The deployed code and administrator permissions must be verified separately.
 
-This document describes the repository's current **candidate** contracts and queued-block mode. It is not proof of a mainnet deployment, independent audit, unbiased randomness, or a promise of profit. Deployments can have different rules, rounds, wheel tables and administrators. Check their actual contracts and configuration before playing. All percentages below describe the configured selection under an ideal uniform-hash assumption; actual block hashes can be influenced, and modulo reduction has a very small mathematical bias.
+This document describes the repository's contracts and queued-block mode. It is not proof of source verification, an independent audit, unbiased randomness, or a promise of profit. Deployments can have different rules, rounds, wheel tables and administrators. Check their actual contracts and configuration before playing. All percentages below describe the configured selection under an ideal uniform-hash assumption; actual block hashes can be influenced, and modulo reduction has a very small mathematical bias.
 
 ## One request, then automatic settlement
 
@@ -73,11 +73,11 @@ The reference wheel table below is **not evidence that a wheel is deployed**. It
 | 0.8× | 9% |
 | 0.9× | 5% |
 | 1× | 11.24% |
-| 1.1× | 24% |
-| 1.2× | 5.0746294% |
-| 1.5× | 5% |
-| 1.8× | 3% |
-| 2× | 3.4965197% |
+| 1.1× | 30% |
+| 1.2× | 7.5746294% |
+| 1.5× | 1% |
+| 1.8× | 1% |
+| 2× | 0.9965197% |
 | 3× | 0.8267695% |
 | 5× | 0.4133847% |
 | 10× | 0.1653539% |

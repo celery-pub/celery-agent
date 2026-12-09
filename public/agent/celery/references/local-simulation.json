@@ -1,7 +1,7 @@
 {
   "schemaVersion": "4.0",
   "scope": "Separately authorized local31337 replay only. These examples are not imported or invoked by the CLI.",
-  "production": "No mainnet execution, real Binance account session or real VRF validation is established by this package. An optional local experimental Arena fixture can use a separate arenaVrf mock; production games continue to use random (also exposed as vrf).",
+  "production": "No mainnet execution, real Binance account session or real VRF validation is established by this package. An optional local experimental Arena fixture can use a separate arenaVrf mock; production games continue to use random.",
   "requirements": [
     "schema4 deployment.localSimulation=true",
     "private/loopback base and RPC; actual chainId31337",

@@ -47,7 +47,7 @@ score    = 0 if adjusted <= 0
          else floor(adjusted * prod(10000 + bps_j for relative affixes) / 10000^(number of relative affixes))
 ```
 
-Assumptions: only the first `capacity` (1 to 3) affixes count; absolute affixes are whole CELERY; relative affixes are bps and multiply. Fails if a deployment uses a different mechanicsVersion (unverified for anything but mechanicsVersion 4): check `inspect.rules` and the mechanics fields before trusting it. The shared score formula is in `protocol/contracts/TraitScore.sol`.
+Assumptions: only the first `capacity` (1 to 3) affixes count; absolute affixes are whole CELERY; relative affixes are bps and multiply. Fails if a deployment uses a different mechanicsVersion (unverified for anything but mechanicsVersion 4): check `inspect.rules` and the mechanics fields before trusting it. The shared score formula is in `protocol/contracts/rules/TraitScore.sol`.
 
 ### 2.2 Value of a complete fusion set (eight positions, one quality)
 
@@ -148,14 +148,14 @@ Meaning: the whole `claimableNative` balance is paid in one call, market payout 
 
 ### 2.8 Listing price vs value after fusion or reforge
 
-For a listing you might buy (price `P` in asset A; buyer pays exactly `P`):
-1. Convert `P` to the comparison unit (2.6). Add gas for the buy (and for any approval you must execute first, which is a separate transaction).
-2. Compute the alternative uses of the same card: its contribution to a completed set (2.3), or its resale. Buy only if `Gain_after_fusion - P - gas > 0` with a safety margin the user agreed to, and `P <= user budget`.
+For a listing you might buy (price `P` in asset A; buyer pays `P` plus the quoted buyer fee):
+1. Convert `P` plus the buyer fee to the comparison unit (2.6). Add gas for the buy (and for any approval you must execute first, which is a separate transaction).
+2. Compute the alternative uses of the same card: its contribution to a completed set (2.3), or its resale. Buy only if `Gain_after_fusion - P - buyer fee - gas > 0` with a safety margin the user agreed to, and the total is within the user budget.
 3. A listing is not a quote you can rely on: ownership, revision, order nonce or approval may have changed. `prepare buy` freezes `expectedPriceUnits`, `expectedRevision` and `expectedOrderNonce`; never change asset or price to match a changed listing.
 
 For reforge versus buying: a reforge `net` (2.5) in score units is an expected gain in fused CELERY only if the card ends up in a fused set. Compare it with `P` of an already good card only after both are in the same unit.
 
-For a card you might sell: the seller receives `P - fee` with the initial standard fee `ceil(P × 500 / 10000)`, then a second upward rounding at 20% during the active promotion (approximately 1%; tiny raw amounts may round higher). The deployment may instead use a fixed raw fee per asset (`feeMode`); the live `feeFor` applies to new orders. Existing orders retain `listingFee` / `offerFee`; use `prepare` and the receipt. Never list a card that is part of your best complete set (`advise.fusion.completeSets[].tokenIds`) for less than its contribution to that set.
+For a card you might sell: the seller receives `P - seller fee`; the seller and buyer independently pay `ceil(P × their tier bps / 10000)`. Initial rates are 5% below 1,000 CEL, 2% at 1,000 CEL and 1% at 10,000 CEL. An order saves its schedule and creator's fee cap; both parties' balances are checked before payment or receipt. Only the buyer's CEL escrow for this offer counts toward its balance. Use `prepare` to quote and cap each user's fee. Never list a card that is part of your best complete set (`advise.fusion.completeSets[].tokenIds`) for less than its contribution to that set.
 
 Reality check: the protocol sets no price cap and no price floor; nothing guarantees a buyer. Do not assume a sale.
 
@@ -197,11 +197,10 @@ These are text guides to choose a posture with the user. They are not code param
 - No automatic loops. Execute one action, verify the receipt, then plan again. `plan` never loops or signs. The agent can orchestrate an authorized routine through the official wallet, checking each receipt and the remaining budget.
 - Hard budget cap. Default budget is zero. Spending actions are limited by `budget.maxNativeWei` (BNB worst case is quote +2%) and `budget.maxCeleryUnits`. Gas is not included in the budget; keep BNB on top. Count approvals as extra transactions and gas. `prepare.steps[0].gas` reports a snapshot estimate and price or an explicit unavailable state; queued-request suggested limits are advisory and are never silently passed to Binance.
 - Task 5 is a self-attested external Twitter post. The chain cannot verify it, `plan` never suggests it, and you must never describe it as verified. Claim it only if the user states they actually shared and asks for it.
-- Hooks. The owner may install lockable action hooks on entry points (draw, claimTask, Fusion request, Reforge/Upgrade request, market list/buy/offers, NFT and CELERY transfers, wheel spin). A revert with no business-rule cause may be a hook: simulation reports `code:HOOK_REVERT` with `originalCode`, `hook`, `hookSuspected`. Treat it as "not allowed right now": report it, re-inspect later, never retry in a tight loop and never reroute assets around it. Exits (claims, refunds, cancels, finish*, `claimNative`) skip action hooks, but retain ownership/state checks and token-level transfer restrictions. The client does not expose whether a hook is locked: `actionHook()` / `actionHookLocked()` are not agent commands (`inspect.wheel.actionHook` shows only the wheel hook address). Checking lock state needs a direct chain read: **unverified** from agent tools.
-- BSC (chain 56) vs local simulation (31337). The candidate production path uses `queued-block`: the keeper automatically settles draws and other random games. Local fixtures and mock callbacks prove neither mainnet deployment nor wallet behavior. Validator influence and keeper availability remain relevant; see [security.md](security.md).
+- Pauses. Each supported contract has one pause for its new operations. User claims, cancellations and queued completions do not consult these flags. A paused NFT transfer can still prevent market settlement; report the state and re-inspect rather than blindly retrying.
+- BSC (chain 56) vs local simulation (31337). The recorded BSC deployment uses `queued-block`: the keeper automatically settles draws and other random games. Local fixtures and mock callbacks prove neither mainnet behavior nor wallet behavior. Validator influence and keeper availability remain relevant; see [security.md](security.md).
 - Admission. Core play does not require an Agent ID. `inspect.account.isAgent` is an optional credential observation; only daily task39 needs the credential. The experimental arena keeps its own gate.
 - No loss-free promise anywhere: top outcomes are rare; CELERY has no guaranteed price.
-- Never copy v3 request parameters; there is no round.price, successBps, redeemSet or expectedNonce interface.
 - Do not execute deferred calldata from a prepared plan. Only the first dependency-free simulated step is actionable; confirm its receipt, then prepare again with `reprepareInput`.
 
 ## 5. Pre-action checklist (run before every action)
@@ -212,7 +211,7 @@ These are text guides to choose a posture with the user. They are not code param
 4. EV and risk: for priced trades or paid game actions, compare expected value after fees, burn and gas in one unit; do not replace an unavailable value with a guess. For any trade, use explicit assumptions, alternatives and the user’s risk limits. If the inputs or risk limits needed for the decision are missing, do nothing.
 5. Budget: does total worst-case spend (BNB at quote +2%, CELERY exact, plus approvals and gas) fit inside the budget and leave BNB for gas?
 6. Prepare and simulate: `prepare` status, decoded arguments, `steps`, `simulation.status:passed`, fee fields vs the user's caps; only the first dependency-free step is actionable; review approval scope: gameplay can request a reusable unlimited CELERY approval to Gateway; experimental arena approvals remain separate; reset first when required.
-7. Red lines: not the wheel unless explicitly requested; not task 5; not an auto-loop; no hook bypass; production queued gameplay requests cannot be cancelled or refunded. Experimental Arena has separate exit rules.
+7. Red lines: not the wheel unless explicitly requested; not task 5; not an auto-loop; production queued gameplay requests cannot be cancelled or refunded. Experimental Arena has separate exit rules.
 8. Production gate: on chain 56 the Binance preflight in `binance.json` is satisfied; local-only tools were not used.
 9. Verify: after execution, `receipt` with `expected` and `verified:true`, then a fresh `inspect`. Unknown outcome means check the receipt or history, not re-send.
 10. Stop condition: one action done, next one re-planned from scratch; stop if the result differs from the expectation.
@@ -222,7 +221,7 @@ Report to the user before and after each action:
 - Money: asset, raw amount and formatted amount, fee, burn share, approval target and amount, gas estimate and whether BNB is sufficient, remaining budget (`budget.remaining`).
 - EV: the net expected value with its unit, the assumptions it depends on (`advise.assumptions`), and any `null` or `evUnavailableReason`. State plainly that it is an expectation, not a guarantee.
 - State: block number, `isAgent`, task status, claimable BNB (`claimableNative` with `worthClaiming`), and pending queued request and block progress.
-- Risks and notes: `HOOK_REVERT` or other error codes with `originalCode`, slippage margins, deadlines, anything marked unverified, and anything you chose not to do and why (`skipped` entries such as `BUDGET_NATIVE`, `NOT_WORTH_CLAIMING`, `NOT_REQUESTED`).
+- Risks and notes: error codes, slippage margins, deadlines, anything marked unverified, and anything you chose not to do and why (`skipped` entries such as `BUDGET_NATIVE`, `NOT_WORTH_CLAIMING`, `NOT_REQUESTED`).
 - Proof: transaction hash and `receipt.verified`, or the explicit statement that the step is unexecuted.
 
 ## 6. Worked examples
@@ -250,9 +249,9 @@ Example: a Gold card at position 3 is listed for 300 CELERY; the user asks wheth
 2. `inspect` account (balances, `isAgent`, shared `remaining`) and `advise`. Is the card useful? Case 1: it completes a Gold set (`closestIncomplete.positionsMissing` is `[3]`); Case 2: it does not.
 3. Case 2 (no set completion): value of the card to you is not provable (2.3, step 3). Decision: do nothing and tell the user the card has no demonstrated use; offer to watch for a card that does complete a set.
 4. Case 1: by-hand estimate of the set value with this card (2.2), then `V_with` example 4,000 CELERY min output 3,700. The 300 CELERY purchase price can be compared with CELERY output; report gas separately in BNB and include the opportunity cost of the other cards. If the listing is in BNB, report cost and output separately unless a real, verifiable conversion is available.
-5. `prepare buy` with explicit `asset:celery`, `expectedPriceUnits` (raw), and let it bind revision and orderNonce. Verify: approval target is Celery Gateway and the wallet may be asked for a reusable unlimited allowance, `simulation.status:passed`. On `HOOK_REVERT`, stop and report.
+5. `prepare buy` with explicit `asset:celery`, `expectedPriceUnits` (raw), and let it bind revision and orderNonce. Verify: approval target is Celery Gateway and the wallet may be asked for a reusable unlimited allowance, `simulation.status:passed`. If simulation fails, stop and report.
 6. After each wallet-executed step: `receipt` `verified:true`, then `prepare buy` with `reprepareInput`. Verify the final receipt shows the NFT transfer and exact payment.
-7. Re-run `advise` before any merge. Selling instead: compute the net after `ceil(P * 10 / 10000)` fee (default market), compare with the card's contribution to your best set; if it belongs to it, do not list.
+7. Re-run `advise` before any merge. Selling instead: quote your seller fee using your balance and the saved order schedule, then compare the net with the card's contribution to your best set; if it belongs to it, do not list.
 
 ### 6.3 Farmer: daily free routine
 
@@ -274,3 +273,7 @@ To opt in to one paid entry, supply `arena:{create:true}` or `arena:{accept:["7"
 `advise.arena` scans up to maxTokens, keeps top30 P plus top6 per element/dominant attribute, caps the union at40 while preserving each group's top2, and enumerates triples. It ranks by R, synergy, then token IDs. Acceptance additionally enforces tier, XP window, strength band and genes age. Probability ranges, XP changes and next-tier fees are model estimates with explicit assumptions, not predictions of the actual random outcome. No cash-return estimate is reported. Genes suggestions report P preservation, synergy range and costs, without expected income.
 
 Set `arena:{keeper:true}` to propose season roots, prove published fraud or finalize. All four tiers are independent. The planner uses `pot+unflushed accrued` before deciding propose versus VOID. A proposal needs the500 CELERY bond in the explicit budget, even though it is an EXIT. Finalize waits until the challenge deadline; a proposed root mismatch can be challenged only with authentic paths from that proposed tree. Missing tree data returns `DA_UNAVAILABLE`. Never infer malicious-root paths from a different correct root. Claims and refunds still need gas; `worthClaiming` is unknown when a CELERY/native conversion cannot be established.
+
+### CELERY token market
+
+When a CELERY fee or holding threshold exceeds the wallet balance, inspect the CELERY market first (`includeCelMarket:true`) and compare whole-unit orders in BNB. A page is not the entire book; paginate before selecting if comparing prices. Do not purchase without an explicit BNB budget and user approval of the order, fees and gas. `buyCelery` pins the chosen seller, fee rates and price and takes the approved `maxTotalWei`. Sell only after reviewing `listCelery` and its separate exact token approval. For outstanding orders and BNB proceeds, inspect all market addresses, including the retired ones, and use `cancelCelery` or `claimCeleryProceeds` with the original address.

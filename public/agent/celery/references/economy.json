@@ -18,11 +18,14 @@
       "reforge": "CELERY + gas",
       "fusion": "eight owned available positions + gas",
       "upgrade": "three owned unlocked same-quality same-position consumables plus CELERY fee and gas",
-      "recycle": "one owned unlocked card + gas; previewRecycle returns the configured early or later fraction of base CELERY"
+      "recycle": "one owned unlocked card + gas; previewRecycle returns the configured early or later fraction of base CELERY",
+      "celeryMarket": "BNB buys whole 1000-CELERY units; seller escrow needs a separate exact CELERY approval. Each side initially pays 5% of the BNB price, rounded up per fill."
     },
     "noHiddenOwnerMint": true,
+    "supply": "Launch has zero pre-mint; Fusion issues CELERY for fusion and recycling. The initial 10 billion CELERY cap applies to current totalSupply, including contract balances. Burns release issuance capacity. inspect.celerySupply reports current, maxMint, totalMinted and totalBurned; governance can change the cap, never below current supply. Insufficient capacity reverts recycling; a submitted fusion remains locked and pending until it can settle using its original result.",
     "noGuaranteedPriceOrReturns": true,
     "zeroCelery": [
+      "Inspect CELERY sell orders and buy whole 1,000-CELERY units with BNB, if the user authorizes the quoted price and fees.",
       "Use BNB-paid daily draws; obtain distinct positions over multiple days, eligible transfers or BNB/CELERY NFT purchases",
       "Eight draws do not guarantee eight positions; inspect actual inventory and preserve unrelated assets",
       "Alternatively, explicitly choose to recycle an eligible owned card at the current quoted fraction of base CELERY; the card is consumed.",
@@ -111,7 +114,8 @@
           400,
           100
         ],
-        "initialHoldRequirementCELERY": "0"
+        "initialHoldRequirementCELERY": "0",
+        "initialRoundSupply": 1000000
       },
       {
         "tier": 1,
@@ -124,7 +128,8 @@
           1050,
           250
         ],
-        "initialHoldRequirementCELERY": "1000"
+        "initialHoldRequirementCELERY": "1000",
+        "initialRoundSupply": 1000000
       },
       {
         "tier": 2,
@@ -137,7 +142,8 @@
           3100,
           800
         ],
-        "initialHoldRequirementCELERY": "2000"
+        "initialHoldRequirementCELERY": "10000",
+        "initialRoundSupply": 1000000
       }
     ],
     "sharedAcrossPacks": [
@@ -357,7 +363,7 @@
     "unified": "Initially three protected items across both groups are free; the first extra uses the quality protection fee times the step, and each later item initially costs twice the previous one. A fully protected group incurs no base fee. Positive-only affects the affix base only. Read freeProtectionCount, protectionGrowthBps and the live quote. One request and shared completed use. Bits 0..2 protect existing affixes; bits 3..6 protect ATK, DEF, SPD and element. The current contract rejects exactly two protected stats; zero, one or all three are permitted. Preserve their current total and accumulated T multipliers."
   },
   "fees": {
-    "market": "Initial standard fee is 5% of the sale price, temporarily discounted to 1% until the administrator ends the promotion. Each new listing or offer snapshots its fee and the Celery Gateway policy for its asset; CEL fees initially split equally between wheel and Treasury, while BNB fees initially go entirely to Treasury but can have a configurable recipient share. Seller receives price minus fee; buyer pays price."
+    "market": "Each NFT buyer and seller pays a separate fee based on their own settlement-time CEL balance: initially 5% below 1000 CEL, 2% at 1000 CEL and 1% at 10000 CEL. Each order snapshots the tier schedule, creator fee cap and Gateway distribution policy. For CEL offers, add only this offer’s own CEL escrow to the buyer balance. Each fee rounds up in raw units. Buyer pays price plus buyer fee; seller receives price minus seller fee. An offer escrows the price plus the smaller of the buyer's approved maximum and the saved schedule's base-tier fee, refunds unused fee after settlement and refunds all on cancellation. CEL fees initially split equally between wheel and Treasury; BNB fees initially go to Treasury."
   },
   "treasury": {
     "assetsNeverNetAcrossCurrencies": true,
@@ -439,7 +445,7 @@
     "nativeClaims": "Gateway nativeClaimable(recipient) and totalNativeClaimable are separate from Treasury claimableNative for failed market payouts/refunds. The configured recipient can prepare claimGatewayNative to withdraw its whole Gateway balance; a failed transfer preserves the claim. Treasury claims use claimNative.",
     "other": "Treasury FeeSource.Other=7 is the accounting category for additional registered CEL gameplay sources. GameplayRegistry authorizes sources 6–255; each module must validate the player, amount, saved version and unique fee ID. Existing Treasury escrow authority remains fixed.",
     "snapshot": "Policies are separately versioned. CEL market orders and gameplay requests use their saved version; BNB draw escrow and BNB market orders save their own native version and recipient terms; wheel single and batch requests also save their wheel fee configuration. Routine parameter changes affect new requests only.",
-    "wheelReserves": "Source 5 wheel share stays in the wheel pool and creates no Gateway reserve. Failed wheel funding from sources 0–4 stays in source-isolated Gateway reserves and is permissionlessly retryable."
+    "wheelReserves": "Source 5 wheel share stays in the wheel pool. Direct token transfers do not fund the pool; use the appropriate operation."
   },
   "scope": {
     "identity": "optional on-chain Agent ID task and badge, not proof of AI-only software",
@@ -505,7 +511,7 @@
     "model": "Exact expectation over the on-chain generator: base uniform in cents inside [baseMin,baseMax], capacity and affix-quality mixtures from rules.getConfig, GameRules constants for negative/absolute words (10% negative: half absolute -1..-20, half relative -100..-500 bps; 10% positive absolute +1..+20; otherwise positive relative in the affix quality range); positiveOnly flips negatives",
     "upgradeNet": "Probability-weighted E[fresh output score] across all possible output qualities - sum of the three input scores - live fee; excludes the option value of completing a set",
     "reforgeNet": "E[new score with protected words fixed] - current score - live fee",
-    "calibration": "With the candidate-0.6 rules the model reproduces feeByQuality(0..3) exactly (38.57 / 77.14 / 154.28 / 308.56 CELERY)",
+    "calibration": "With the launch rules the model reproduces feeByQuality(0..3) exactly (38.57 / 77.14 / 154.28 / 308.56 CELERY)",
     "nullRule": "EV fields are null with evUnavailableReason when the rules config cannot support the model"
   },
   "arena": {
