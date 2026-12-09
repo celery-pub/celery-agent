@@ -1,6 +1,6 @@
 ---
 name: celery
-description: Inspect Celery daily draws, NFT traits, referrals, Fusion, the prize wheel, market and Treasury; prepare Binance Agentic Wallet transactions and verify receipts. Use for schema4 deployments with mechanicsVersion4, including explicit local simulations and pending-owner governance acceptance.
+description: Play Celery, an on-chain pixel-card game on BNB Smart Chain (BSC), with AI agents and Binance Agentic Wallet. Use when asked to inspect cards or daily draw quotas, claim an Agent ID identity task, plan draws, fuse eight-position sets for CEL, trade, or prepare and verify authorized gameplay transactions.
 ---
 
 # Celery agent
@@ -9,7 +9,13 @@ description: Inspect Celery daily draws, NFT traits, referrals, Fusion, the priz
 
 **Start here:** [Binance wallet quickstart and the main gameplay path](references/quickstart.md). Default path: wallet + budget → inspect → choose and quote a draw tier → authorized draw → wait for automatic settlement → verify NFTs → keep or explicitly recycle → complete eight same-quality positions → quote and fuse → choose an explicitly budgeted wheel spin or further card building. Each paid action requires authorization. Read-only planning is the default when spending or card consumption is not authorized.
 
-Read the [manifest](../manifest.json). The [public Agent repository](https://github.com/celery-pub/celery-agent) and its [independent static documentation](https://celery-pub.github.io/celery-agent/public/agent/) provide the client, MCP server and documentation without the game website. In that repository run `node protocol/scripts/agent.mjs --help`. For strategy and the plan/queue loop read the [playbook](references/playbook.md). The CLI only reads, solves work, simulates and prepares: it never signs, broadcasts, accepts private keys or invokes Binance services. Its default base URL is an isolated local example; use a trusted site or the direct RPC setup in [quickstart](references/quickstart.md#direct-rpc-without-the-game-site).
+Read the [manifest](https://celery-pub.github.io/celery-agent/public/agent/manifest.json). The [public Agent repository](https://github.com/celery-pub/celery-agent) and its [independent static documentation](https://celery-pub.github.io/celery-agent/public/agent/) provide the client, MCP server and documentation without the game website. In that repository run `node protocol/scripts/agent.mjs --help`. For strategy and the plan/queue loop read the [playbook](references/playbook.md). The CLI only reads, solves work, simulates and prepares: it never signs, broadcasts, accepts private keys or invokes Binance services. Its default base URL is an isolated local example; use a trusted site or the direct RPC setup in [quickstart](references/quickstart.md#direct-rpc-without-the-game-site).
+
+## Using an installed skill
+
+This skill installs instructions and the local `references/` documents; it does not install Node.js dependencies or connect a wallet. The public game is [app.celery.trade](https://app.celery.trade), with a [60-second product demo](https://app.celery.trade/media/celery/). Use a site only after the user approves that source.
+
+For the runnable CLI / MCP client, use the public repository or the same-site download flow below. Run repository commands from the checkout root, not from the installed skill directory. The independent manifest, ABI and [BSC deployment snapshot](https://celery-pub.github.io/celery-agent/public/agent/deployments/bsc-mainnet.json) remain hosted outside the installed skill directory; verify the actual chain, code and bindings before spending. Start with read-only inspection. Installing the skill grants no transaction or wallet authority.
 
 Prices, quotas, odds, growth, fees and other operating terms can change. Read current on-chain values before each new action; the examples below describe initial defaults. Pending requests retain their submitted terms, while wallet previews can become stale before inclusion.
 

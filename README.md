@@ -1,6 +1,30 @@
-# Celery Agent
+# Celery Agent — BSC pixel-card game
 
 This repository contains the public Celery Agent client, MCP server and player-facing skill documentation. The client reads chain state, simulates and prepares transactions; it does not accept private keys, sign or broadcast transactions. A user-controlled wallet must review and execute each action.
+
+Play Celery with an AI agent: inspect pixel cards, plan daily BNB draws, fuse eight-position sets for CEL, trade on-chain and check the optional Agent ID daily identity task.
+
+[Game](https://app.celery.trade) · [Agent guide](https://app.celery.trade/agent) · [60-second demo](https://app.celery.trade/media/celery/) · [Skill](public/agent/celery/SKILL.md)
+
+## Install the skill
+
+Use Node.js 22.20 or newer with the skills CLI:
+
+```sh
+npx skills add celery-pub/celery-agent --skill celery
+```
+
+Choose your supported agent in the installer. For Codex, for example:
+
+```sh
+npx skills add celery-pub/celery-agent --skill celery --agent codex
+```
+
+The default installation is project-local. It adds the skill instructions and reference documents, not the CLI runtime or a connected wallet. Installing it does not authorize spending. Ask your agent to read the skill, explain the gameplay and start with read-only checks; approve transactions separately through your wallet.
+
+Skills can be discovered and installed through [skills.sh](https://skills.sh). Directory search and rankings depend on the service's indexing and real installs; publication here does not guarantee immediate listing or placement.
+
+## Run the CLI or MCP server
 
 Use Node.js 22 or newer:
 
