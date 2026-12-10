@@ -587,7 +587,7 @@
       "Preserve reprepareInput after every cancellation or approval prerequisite",
       "Production chain56: use a user-controlled wallet and confirm transactions. Binance Agentic Wallet uses official baw preflight and real preview->execute; local31337 uses separate test signers only",
       "Draws pay oracle-priced BNB. Extra credits can be bought in CELERY or claimed from invitations; both expire at the next UTC midnight. Bought counts purchases only. Freeze day/version/nonce/proof and fee caps. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
-      "Every queued gameplay request prepays an estimated BNB keeper fee. The configured keeper receives it immediately; unused maximum value returns at once, but the fee is not adjusted to actual later gas. Reprepare keeps the maxKeeperFeeWei cap.",
+      "Every queued gameplay request prepays a BNB keeper fee based on the request's effective gas price. By default prepare reserves three times the current RPC quote, without guaranteeing that a larger price increase will succeed. Unused value is returned immediately; request gas is separate. Reprepare keeps maxKeeperFeeWei, which is a preparation reserve rather than a separate on-chain fee cap.",
       "Task IDs: 0 self-attested check-in, 1 settled base draw, 2 hold at least five NFTs, 3 completed fusion, 4 three settled reforges, 5 self-attested Twitter share, 6 settled upgrade, 7 three distinct successful market listings, 8 five settled wheel spins. Each spin in a batch counts; same-card repeat listings do not. Claiming 5 declares sharing; the chain does not verify an external post.",
       "A TaskProgressFailed event means a completed action did not record its daily task progress. No task retry or compensation is provided; a transaction can succeed despite the missed task.",
       "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event; never add Twitter or other self-attested claims without explicit user authorization.",
@@ -685,7 +685,7 @@
         "queued-block: the request commits assets and enters the automatic settlement queue. It cannot be refunded or rerolled.",
         "quantity1..20, all successful NFTs; current-day lowest unlocked free fee slots",
         "Expected day/roundVersion/workNonce are read when omitted and frozen in reprepareInput",
-        "maxFeeWei defaults to quote+2% (slippage guard) and never increases on reprepare; valueWei (msg.value) defaults to quote+1%; excess is refunded in the same transaction",
+        "maxFeeWei defaults to quote+2% (slippage guard) and never increases on reprepare; the default card-price value reserves up to that guard, with the keeper reserve added separately; excess is refunded in the same transaction",
         "proofNonce may be supplied; otherwise actual work is computed; challenge changes cause rejection",
         "Payable, native BNB only (USD price converted by the on-chain oracle, rounded up); no ERC20 approval; stale/invalid oracle reverts; no round.price or successBps"
       ]

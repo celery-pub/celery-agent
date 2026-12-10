@@ -3257,7 +3257,10 @@ export async function prepare(ctx, input) {
       const maximum = capFee(bnb, "maxFeeWei", (bnb * 102n) / 100n);
       let value = 0n;
       if (bnb > 0n) {
-        const buffered = (bnb * 101n + 99n) / 100n;
+        // Reserve the quoted card-price guard as well as the keeper reserve. Both
+        // charges share msg.value, so a 1% card reserve can consume keeper funds
+        // even while the contract's 2% card-price guard still permits the draw.
+        const buffered = (bnb * 102n + 99n) / 100n;
         value = input.valueWei !== undefined ? BigInt(input.valueWei) : buffered < maximum ? buffered : maximum;
         must(value >= bnb, "FEE_EXCEEDED", "valueWei is below the current BNB quote");
         reprepareInput.valueWei = String(value);
@@ -3793,7 +3796,10 @@ export async function prepare(ctx, input) {
     const selector = toFunctionSelector(QUEUED_FINISH[op]);
     const gasPrice = BigInt(await ctx.client.getGasPrice());
     const fee = BigInt(await ctx.read("settlementQueue", "quoteSettlementFee", [selector, count, gasPrice]));
-    const maximum = capFee(fee, "maxKeeperFeeWei", (fee * 110n + 99n) / 100n);
+    // Wallets may choose a higher effective gas price than the RPC quote used
+    // here. Reserve three times that quote by default; keep an explicit or
+    // previously authorized cap unchanged on reprepare.
+    const maximum = capFee(fee, "maxKeeperFeeWei", fee * 3n);
     const recipient = await ctx.read("settlementQueue", "keeperRecipient");
     const main = steps.find((step) => step.role === "main" && step.method === op);
     must(main, "SETTLEMENT_FEE", "The gameplay transaction is unavailable");
@@ -3802,7 +3808,7 @@ export async function prepare(ctx, input) {
     const balance = BigInt(await ctx.client.getBalance({ address: ctx.from, blockNumber: ctx.blockNumber }));
     must(balance > BigInt(main.transaction.value), "INSUFFICIENT_BALANCE", "Insufficient BNB for gameplay, keeper prepayment and transaction gas");
     details.keeperFee = { recipient, selector, count, gasPriceWei: String(gasPrice), quotedWei: String(fee), maxWei: String(maximum),
-      note: "Paid to the configured keeper in the request. The quote includes a buffer; unused max value returns immediately. The fee is not a later exact-gas refund." };
+      note: "The keeper fee uses the wallet's effective request gas price. The default reserve is three times the RPC quote; a larger price increase may still revert. The reserve is part of the transaction's total value, not a separate on-chain fee cap. Unused value is returned immediately; request gas is separate." };
   }
   for (const s of steps) {
     if (s.dependsOn.length)
@@ -6372,7 +6378,7 @@ export async function plan(ctx, input) {
           ctx.gasPricePromise ??= ctx.client.getGasPrice();
           const price = BigInt(await ctx.gasPricePromise);
           const keeper = BigInt(await ctx.read("settlementQueue", "quoteSettlementFee", [toFunctionSelector(QUEUED_FINISH.requestMint), q, price]));
-          const keeperMax = (keeper * 110n + 99n) / 100n;
+          const keeperMax = keeper * 3n;
           if (worst + keeperMax <= left.native) chosen = { q, worst, fee: BigInt(quote.fee) };
         } catch (e) {
           skipped.push({ operation: "requestMint", kind: "draw", code: errorInfo(e).code, reason: errorInfo(e).message });
@@ -6636,7 +6642,7 @@ export const HELP = {
     "Preserve reprepareInput after every cancellation or approval prerequisite",
     "Production chain56: use a user-controlled wallet and confirm transactions. Binance Agentic Wallet uses official baw preflight and real preview->execute; local31337 uses separate test signers only",
     "Draws pay oracle-priced BNB. Extra credits can be bought in CELERY or claimed from invitations; both expire at the next UTC midnight. Bought counts purchases only. Freeze day/version/nonce/proof and fee caps. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
-    "Every queued gameplay request prepays an estimated BNB keeper fee. The configured keeper receives it immediately; unused maximum value returns at once, but the fee is not adjusted to actual later gas. Reprepare keeps the maxKeeperFeeWei cap.",
+    "Every queued gameplay request prepays a BNB keeper fee based on the request's effective gas price. By default prepare reserves three times the current RPC quote, without guaranteeing that a larger price increase will succeed. Unused value is returned immediately; request gas is separate. Reprepare keeps maxKeeperFeeWei, which is a preparation reserve rather than a separate on-chain fee cap.",
     "Task IDs: 0 self-attested check-in, 1 settled base draw, 2 hold at least five NFTs, 3 completed fusion, 4 three settled reforges, 5 self-attested Twitter share, 6 settled upgrade, 7 three distinct successful market listings, 8 five settled wheel spins. Each spin in a batch counts; same-card repeat listings do not. Claiming 5 declares sharing; the chain does not verify an external post.",
     "A TaskProgressFailed event means a completed action did not record its daily task progress. No task retry or compensation is provided; a transaction can succeed despite the missed task.",
     "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event; never add Twitter or other self-attested claims without explicit user authorization.",
