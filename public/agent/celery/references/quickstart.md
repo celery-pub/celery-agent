@@ -119,7 +119,7 @@ export CELERY_AGENT_RPC_URL=https://YOUR-TRUSTED-RPC
 node protocol/scripts/agent.mjs inspect '{"from":"WALLET_ADDRESS"}'
 ```
 
-All three settings are required. Omit `baseUrl` from every CLI/MCP input and unset `CELERY_BASE_URL`; direct mode never fetches a site manifest or ABI. The configured RPC must match the chain and support the requested historical reads. Review the ABI against the deployed version. Refresh the trusted manifest after contract replacements or other binding changes; the client rejects mismatched or stale bindings instead of guessing. Experimental arena season proofs can require separately hosted data. The ordinary queue can be triggered on chain using the manual procedure above when its keeper is unavailable.
+All three settings are required. Omit `baseUrl` from every CLI/MCP input and unset `CELERY_BASE_URL`; direct mode never fetches a site manifest or ABI. The configured RPC must match the chain and support the requested historical reads. Review the ABI against the deployed version. Refresh the trusted manifest after contract replacements or other binding changes; the client rejects mismatched or stale bindings instead of guessing. Experimental arena season proofs can require separately hosted data. Check deployed queue permissions: legacy queues permit public triggers, while the planned upgrade restricts triggering to the configured keeper.
 
 Site-mode command templates below contain placeholders; replace them with verified values. For direct mode omit each `baseUrl` field. These are proposals, never automatic authorization:
 
