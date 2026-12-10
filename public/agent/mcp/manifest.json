@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "celery-mcp",
   "display_name": "Celery — BSC Pixel Card Game",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Inspect, plan and prepare Celery gameplay on BSC with a local MCP server. Never signs or broadcasts.",
   "author": { "name": "Celery", "url": "https://app.celery.trade/agents/" },
   "repository": { "type": "git", "url": "https://github.com/celery-pub/celery-agent" },
