@@ -159,9 +159,19 @@ Use both `blockNumber` and `snapshotBlockHash` to identify a snapshot. `advise` 
 
 4. `PENDING_CONFIRMATION` still needs App approval. `BROADCASTED` still needs a chain receipt. Use the actual transaction hash with `receipt`, passing the saved `transaction` as `expected`. Require `verified:true`, then inspect again. Unknown outcomes are reconciled through wallet history and chain state before retrying.
 
+### Preview timeout and Gas Limit
+
+If `baw contract-call preview` times out, for example with HTTP 504, a user-chosen `--gasLimit` is an advanced fallback that may help. A timeout does not identify its cause. First check that no execute is pending or was broadcast; if its outcome is unknown, reconcile wallet history and the chain before doing anything else. Prepare again for the same intended action if the quote or state may have changed.
+
+1. Inspect the actionable step's `gas.suggestedGasLimitUnits`: for a queued request it is the RPC estimate for that exact prepared transaction, plus 20% and 50,000 gas. Show the number, its snapshot and the estimated maximum network fee to the user. `suggestedMaximumFeeWei` uses the RPC gas-price snapshot; the wallet's actual price may differ. If the gas price is unavailable, report the fee as unknown; if the estimate or suggested limit is unavailable, do not invent a number. Binance accepts integer limits from 21,000 to 15,000,000 gas.
+2. Only if the user explicitly chooses a specific limit, copy the fresh `step.bawPreviewArgv` and append `--gasLimit` followed by that integer as a separate argument. Keep the prepared sender, contract, calldata and raw `--value` unchanged. Invoke the argument array without shell interpolation. The selected limit is used exactly, with no automatic wallet buffer; it can still be insufficient if state changes.
+3. Review a successful fresh preview and obtain the user's transaction confirmation before executing its real, unexpired request ID. A preview alone does not send a transaction. A `351803` risk block or a contract revert requires separate investigation; a custom limit is not a way to bypass it.
+
+Gas Limit is the maximum **gas units** for the request transaction. Gas Price is the BNB price per unit. The request's network gas is separate from the keeper settlement prepayment; the current queue calculates that prepayment using the request transaction's actual Gas Price. Increasing the Gas Limit does not increase the attached keeper prepayment or fix an insufficient-prepayment revert. The limit, estimate and maximum network fee are not a promise of the actual cost or a guarantee of successful execution.
+
 The Celery helper never signs or broadcasts; the agent invokes the official wallet separately under the user's authorization. This is direct on-chain play without game UI automation, not a bypass of wallet confirmations or limits. Local chain 31337 uses the separate [simulation flow](local-simulation.json), never `baw`. A local test is not evidence of a successful BSC or Binance transaction.
 
-Official references checked 2026-11-24: [overview and installation](https://developers.binance.com/en/docs/products/agentic-wallet/welcome), plus the command references linked above. Follow current official instructions if the wallet interface changes.
+Official [external-sign and Gas Limit instructions](https://github.com/binance/binance-skills-hub/blob/main/skills/binance-web3/binance-agentic-wallet/references/external-sign.md) checked 2026-12-10; [overview and installation](https://developers.binance.com/en/docs/products/agentic-wallet/welcome) checked 2026-11-24. Follow current official instructions if the wallet interface changes.
 
 ### Buy CELERY when a gameplay balance or holding requirement is short
 
