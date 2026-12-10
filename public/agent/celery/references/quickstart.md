@@ -6,6 +6,8 @@ CELERY can be acquired through fusion, timely card recycling, transfers, or CELE
 
 Agents operate through RPC, the Celery CLI / MCP and the official wallet. The website is for people to browse and play manually; do not automate its draw, approval or wallet buttons. This guide describes an execution workflow, not an instruction to spend without the user's authorization.
 
+For a first look without installing the client or connecting a wallet, use the [no-install JSON-RPC inspection](#no-install-json-rpc-inspection).
+
 Read [security, fairness and verification](security.md) and [draws, probabilities and fairness](randomness-and-odds.md) before executing. The recorded BSC deployment uses `randomnessMode:"queued-block"`: each draw, reforge, upgrade, random fusion and wheel entry sets an earliest future block and enters a settlement queue. The keeper normally triggers the finish for the original player; no second player action is normally required, but a request may remain pending and cannot be refunded. Check the live Random implementation: legacy deployments use a fixed target, while selected-block implementations use the latest completed eligible block at first recording. An authorized recorder can influence the result by choosing when to record; block producers may also influence the hash. Check deployed code, permissions, fees and results directly on chain; local tests do not establish mainnet behavior or an audit.
 
 ## Main path: draw → collect / recycle → fuse → choose how to use CELERY
@@ -165,3 +167,87 @@ Official [external-sign and Gas Limit instructions](https://github.com/binance/b
 ### Buy CELERY when a gameplay balance or holding requirement is short
 
 On a deployment with `celMarket`, read `inspect` with `includeCelMarket:true` and your wallet. Check the current on-chain sell orders, 1,000-CELERY unit price, available whole units, both fees and the BNB balance including gas. Prepare `buyCelery` with `orderId`, `unitCount`, `expectedUnitPriceWei` and the approved `maxTotalWei`; the client pins the seller and fee rates as well. Review the wallet transaction, execute only after authorization, verify its receipt and inspect again. To sell, prepare `listCelery` and separately approve exactly the CELERY to escrow. For old orders and deferred BNB, inspect the previous market and use `cancelCelery` or `claimCeleryProceeds` with `celMarketAddress`.
+
+## No-install JSON-RPC inspection
+
+The [example draw quote](https://app.celery.trade/api/v1/draw-quote) works over plain HTTPS without a wallet. It shows an example address's current card price and keeper prepayment; network gas is extra, and the endpoint does **not** report a wallet's remaining quota or verify keeper health.
+
+The Python 3 example below reads the current BSC deployment, round 1 (initially Standard) and daily quota components at one finalized block. It uses only the standard library and sends no transaction. Save the code as `celery-read.py`, review it, and run `python3 celery-read.py`. It uses the public synthetic address `0x0000000000000000000000000000000000000001`; optionally pass a different public address as the first argument. The chosen address is sent to the RPC provider. The RPC and deployment are independently configurable in the code; verify the chain, deployment and ABI when using a different version. If an RPC cannot serve the selected block, use another trustworthy RPC or take a fresh snapshot; do not treat an error as zero.
+
+```python
+import json
+import re
+import sys
+import urllib.request
+
+DEPLOYMENT = "https://app.celery.trade/deployment.json"
+RPC = "https://bsc-dataseed.binance.org/"
+buyer = sys.argv[1] if len(sys.argv) > 1 else "0x0000000000000000000000000000000000000001"
+if not re.fullmatch(r"0x[0-9a-fA-F]{40}", buyer):
+    raise ValueError("buyer must be a 20-byte public address")
+
+def fetch(url, data=None):
+    headers = {"User-Agent": "Celery-read-only/1.0"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(data).encode()
+    with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=15) as response:
+        return json.load(response)
+
+def rpc(method, params):
+    result = fetch(RPC, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    if result.get("id") != 1 or result.get("error") or "result" not in result:
+        raise RuntimeError(f"RPC {method} failed: {result.get('error', 'invalid response')}")
+    return result["result"]
+
+def word(value):
+    return format(value, "064x")
+
+deployment = fetch(DEPLOYMENT)
+if deployment.get("chainId") != 56 or int(rpc("eth_chainId", []), 16) != 56:
+    raise RuntimeError("deployment and RPC must both be BSC mainnet")
+block = rpc("eth_getBlockByNumber", ["finalized", False])
+if not block or not block.get("number") or not block.get("hash"):
+    raise RuntimeError("finalized block unavailable")
+tag = block["number"]
+mint, tasks = deployment["mint"], deployment["tasks"]
+
+def read(target, selector, args, count):
+    raw = rpc("eth_call", [{"to": target, "data": selector + "".join(word(x) for x in args)}, tag])
+    if not isinstance(raw, str) or not re.fullmatch(r"0x[0-9a-fA-F]{%d}" % (64 * count), raw):
+        raise RuntimeError("unexpected ABI response; verify the deployment and ABI")
+    return [int(raw[i:i + 64], 16) for i in range(2, len(raw), 64)]
+
+account = int(buyer, 16)
+round_id = 1
+day = read(mint, "0x5c9302c9", [], 1)[0]                 # currentDay()
+round_data = read(mint, "0x6ffd39e8", [round_id], 14)   # getRound(uint32)
+ordinary = read(mint, "0x366339c7", [account, day], 1)[0]  # allowance(address,uint64)
+extra = read(mint, "0xf4ca01a1", [account, day], 1)[0]     # extraAllowance(address,uint64)
+state = read(mint, "0xdcb3ade7", [account, day], 3)         # dayState(address,uint64)
+extra_state = read(mint, "0xec613cd1", [account, day], 2)  # extraDayState(address,uint64)
+attempts = read(mint, "0x9593ece0", [round_id, account, day], 1)[0]  # roundAttempts
+credits = read(tasks, "0xe1682d27", [account, day], 2)     # drawCredits(address,uint64)
+if (round_data[13] not in (0, 1, 2) or round_data[7] not in (0, 1)
+        or round_data[4] > round_data[2] or round_data[5] > round_data[4]):
+    raise RuntimeError("unexpected round fields; verify the deployment and ABI")
+occupied = bin(state[1] & 0xfff).count("1") + bin(extra_state[0] & 0xff).count("1")
+shared_remaining = max(0, ordinary + extra - occupied)
+round_remaining = max(0, round_data[3] - attempts)
+confirmed = rpc("eth_getBlockByNumber", [tag, False])
+if not confirmed or confirmed.get("hash", "").lower() != block["hash"].lower():
+    raise RuntimeError("block changed during reads; retry the snapshot")
+print(json.dumps({
+    "chainId": 56, "block": int(tag, 16), "blockHash": block["hash"], "dayUTC": day,
+    "roundId": round_id, "packTier": round_data[13],
+    "packName": ["Standard", "Advanced", "Premium"][round_data[13]],
+    "qualityWeightsBps": round_data[8:13], "roundPaused": bool(round_data[7]),
+    "roundSupply": round_data[2], "roundReserved": round_data[4], "roundMinted": round_data[5],
+    "roundStart": round_data[0], "roundEnd": round_data[1],
+    "ordinaryAllowance": ordinary, "extraAllowance": extra,
+    "occupiedTaskSlots": occupied, "sharedTaskSlotsRemaining": shared_remaining,
+    "roundTaskSlotsRemaining": round_remaining, "extraCreditsRemaining": credits[1],
+}, indent=2))
+```
+
+`getRound` contains a five-word `qualityWeights` array **before** `packTier`; a weight such as 2500 is not a tier. The tier-to-name mapping above is client-side: `0` Standard, `1` Advanced, `2` Premium. The example account's allowance is not your wallet's allowance. Task slots and extra credits permit paid draws; they do not pay the BNB price. Quota alone does not establish round availability, stock, token holding requirements, current price, gas, wallet approval or settlement readiness. Refresh the live quote and verify all conditions before any user-authorized action.

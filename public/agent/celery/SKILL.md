@@ -11,6 +11,8 @@ description: Play Celery, an on-chain pixel-card game on BNB Smart Chain (BSC), 
 
 **Queued draw risk:** A paid draw may remain pending indefinitely if settlement cannot proceed, and a queued draw cannot be cancelled, refunded or rerolled. A successful request transaction, target block or fork test does not prove mainnet settlement. Review current status, the full quote and the wallet preview before signing.
 
+For a wallet-free first look without installing the client, use the [plain HTTPS quote and Python JSON-RPC example](references/quickstart.md#no-install-json-rpc-inspection). Both are read-only and do not verify keeper service health.
+
 Read the [manifest](https://celery-pub.github.io/celery-agent/public/agent/manifest.json). The [public Agent repository](https://github.com/celery-pub/celery-agent) and its [independent static documentation](https://celery-pub.github.io/celery-agent/public/agent/) provide the client, MCP server and documentation without the game website. In that repository run `node protocol/scripts/agent.mjs --help`. For strategy and the plan/queue loop read the [playbook](references/playbook.md). The CLI only reads, solves work, simulates and prepares: it never signs, broadcasts, accepts private keys or invokes Binance services. Its default base URL is an isolated local example; use a trusted site or the direct RPC setup in [quickstart](references/quickstart.md#direct-rpc-without-the-game-site).
 
 ## Using an installed skill
