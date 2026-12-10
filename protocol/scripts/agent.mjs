@@ -1261,7 +1261,7 @@ export async function loadContext(input) {
   ];
   if (ctx.attributes) {
     for (const [key, name, n] of [["nft", "attributes", 0], ["nft", "getAttributes", 1], ["nft", "attributeEpoch", 0],
-      ["nft", "attributeUpgradeReady", 0], ["attributes", "nft", 0], ["attributes", "implementation", 0], ["attributes", "CHANGE_DELAY", 0]])
+      ["nft", "attributeUpgradeReady", 0], ["attributes", "nft", 0], ["attributes", "implementation", 0]])
       must(abis[key]?.some((f) => f.type === "function" && f.name === name && f.inputs.length === n),
         "ABI", `Stale attribute ABI: ${key}.${name}/${n}`);
     links.push(["nft", "attributes", "attributes"], ["attributes", "nft", "nft"]);
@@ -1955,12 +1955,11 @@ export async function inspect(ctx, input) {
       note: "Sort covers this page only. Orders can move between pages; inspect again before preparing. Fees round up per fill; retired markets allow cancellation and BNB claims." };
   }
   if (ctx.coreUpgradeManager) {
-    const [owner, delay, implementation] = await Promise.all([
-      ctx.read("coreUpgradeManager", "owner"), ctx.read("coreUpgradeManager", "CHANGE_DELAY"),
-      ctx.read("coreUpgradeManager", "implementation"),
+    const [owner, implementation] = await Promise.all([
+      ctx.read("coreUpgradeManager", "owner"), ctx.read("coreUpgradeManager", "implementation"),
     ]);
-    result.coreUpgradeSystem = { address: ctx.coreUpgradeManager, owner, implementation, changeDelaySeconds: delay,
-      note: "Core proxy implementations and the renderer can change through delayed governance; pending queues and NFT locks must be cleared for implementation upgrades." };
+    result.coreUpgradeSystem = { address: ctx.coreUpgradeManager, owner, implementation,
+      note: "Core proxy implementations and the renderer can change through governance. Requirements depend on the deployed implementation and proposal; pending queues and NFT locks must be cleared for ordinary implementation upgrades." };
   }
   const [groupSize, creditsPerGroup] = await Promise.all([
     ctx.read("invites", "groupSize"), ctx.read("invites", "creditsPerGroup"),
@@ -2108,10 +2107,10 @@ export async function inspect(ctx, input) {
       ...(input.includeAttributes ? { extraAttributes: await ctx.read("nft", "getAttributes", [id]) } : {}) };
   }));
   if (ctx.attributes) {
-    const [reportedImplementation, implementationSlot, owner, changeDelaySeconds, epoch, upgradeReady] = await Promise.all([
+    const [reportedImplementation, implementationSlot, owner, epoch, upgradeReady] = await Promise.all([
       ctx.read("attributes", "implementation"),
       ctx.client.getStorageAt({ address: ctx.attributes, slot: "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc", blockNumber: ctx.blockNumber }),
-      ctx.read("nft", "owner"), ctx.read("attributes", "CHANGE_DELAY"),
+      ctx.read("nft", "owner"),
       ctx.read("nft", "attributeEpoch"), ctx.read("nft", "attributeUpgradeReady"),
     ]);
     must(/^0x[0-9a-fA-F]{64}$/.test(implementationSlot ?? ""), "DEPLOYMENT", "Invalid attribute implementation slot");
@@ -2119,8 +2118,8 @@ export async function inspect(ctx, input) {
     must(same(implementation, reportedImplementation), "DEPLOYMENT", "Attribute implementation getter differs from ERC-1967 storage");
     const code = await ctx.client.getCode({ address: implementation, blockNumber: ctx.blockNumber });
     must(code && code !== "0x", "DEPLOYMENT", "Attribute implementation has no code");
-    result.attributeSystem = { address: ctx.attributes, implementation, owner, changeDelaySeconds, epoch, upgradeReady,
-      note: "The NFT owner controls attribute implementation upgrades and namespace writers. The reported delay is implementation-specific and future implementations may change it or stored attribute semantics. No gameplay module or wallet access is implied." };
+    result.attributeSystem = { address: ctx.attributes, implementation, owner, epoch, upgradeReady,
+      note: "The NFT owner controls attribute implementation upgrades and namespace writers. Requirements depend on the deployed implementation and proposal; upgrades can change stored attribute semantics. No gameplay module or wallet access is implied." };
   }
   result.pagination = {
     scope: input.tokenIds ? "explicit-IDs" : scope,
@@ -3809,6 +3808,13 @@ export async function prepare(ctx, input) {
     must(balance > BigInt(main.transaction.value), "INSUFFICIENT_BALANCE", "Insufficient BNB for gameplay, keeper prepayment and transaction gas");
     details.keeperFee = { recipient, selector, count, gasPriceWei: String(gasPrice), quotedWei: String(fee), maxWei: String(maximum),
       note: "The keeper fee uses the wallet's effective request gas price. The default reserve is three times the RPC quote; a larger price increase may still revert. The reserve is part of the transaction's total value, not a separate on-chain fee cap. Unused value is returned immediately; request gas is separate." };
+    if (op === "requestMint") {
+      try {
+        details.keeperFee.recipientBalanceWei = String(await ctx.client.getBalance({ address: recipient, blockNumber: ctx.blockNumber }));
+      } catch {
+        details.keeperFee.recipientBalanceWei = null;
+      }
+    }
   }
   for (const s of steps) {
     if (s.dependsOn.length)
@@ -3848,6 +3854,43 @@ export async function prepare(ctx, input) {
       }
     s.actionable = s.simulation.status === "passed";
     s.previewAllowedAfterBawPreflight = ctx.chainId === 56 && s.actionable;
+    if (op === "requestMint" && s.role === "main") {
+      const value = BigInt(s.transaction.value);
+      const keeperMax = BigInt(details.keeperFee.maxWei);
+      const gasFee = s.gas?.estimatedFeeWei ?? null;
+      const quantity = Number(input.quantity);
+      const bnb = (wei) => wei === null ? null : formatUnits(BigInt(wei), 18);
+      s.drawPreview = {
+        action: `Draw ${quantity} ${details.pack.name ?? `tier ${details.pack.tier}`} ${quantity === 1 ? "card" : "cards"}`,
+        chainId: ctx.chainId,
+        snapshotBlock: ctx.blockNumber,
+        simulationStatus: s.simulation.status,
+        actionable: s.actionable,
+        contract: s.transaction.to,
+        calldataKeccak256: keccak256(s.transaction.data),
+        cardQuoteWei: String(details.quote.fee),
+        cardQuoteBnb: bnb(details.quote.fee),
+        cardValueWei: String(value - keeperMax),
+        cardValueBnb: bnb(value - keeperMax),
+        keeperFeeQuoteWei: details.keeperFee.quotedWei,
+        keeperFeeQuoteBnb: bnb(details.keeperFee.quotedWei),
+        keeperFeeMaxWei: details.keeperFee.maxWei,
+        keeperFeeMaxBnb: bnb(details.keeperFee.maxWei),
+        keeperRecipient: details.keeperFee.recipient,
+        keeperRecipientBalanceWei: details.keeperFee.recipientBalanceWei,
+        keeperRecipientBalanceBnb: bnb(details.keeperFee.recipientBalanceWei),
+        settlementReadiness: "unknown",
+        settlementWarning: "The request prepays the keeper. Settlement depends on the keeper service and gas costs; readiness is not verified, and queued draws cannot be refunded or rerolled.",
+        transactionValueWei: String(value),
+        transactionValueBnb: bnb(value),
+        estimatedGasFeeWei: gasFee === null ? null : String(gasFee),
+        estimatedGasFeeBnb: bnb(gasFee),
+        estimatedTotalWei: gasFee === null ? null : String(value + BigInt(gasFee)),
+        estimatedTotalBnb: gasFee === null ? null : bnb(value + BigInt(gasFee)),
+        tokenApprovalRequired: false,
+        note: "Estimated total adds the transaction value and estimated gas before immediate refunds. It is not a maximum: gas and price may change. keeperFeeMaxWei is a reserve, not a separate on-chain fee cap. A passed simulation does not establish settlement readiness. The calldata hash covers data only; separately verify the chain, sender, target and value in the wallet. Paid queued draws cannot be refunded or rerolled.",
+      };
+    }
   }
   const route =
     ctx.chainId === 56
@@ -6616,6 +6659,7 @@ export const HELP = {
       required: ["from", "operation"],
       optional: ["baseUrl"],
       operations: OPERATIONS,
+      drawPreview: "For requestMint, each draw step summarizes the target, calldata hash, card and keeper amounts, fee-recipient balance, and estimated gas and total. A passed simulation does not establish keeper settlement readiness.",
     },
     receipt: {
       required: ["hash"],
@@ -6645,7 +6689,7 @@ export const HELP = {
     "Every queued gameplay request prepays a BNB keeper fee based on the request's effective gas price. By default prepare reserves three times the current RPC quote, without guaranteeing that a larger price increase will succeed. Unused value is returned immediately; request gas is separate. Reprepare keeps maxKeeperFeeWei, which is a preparation reserve rather than a separate on-chain fee cap.",
     "Task IDs: 0 self-attested check-in, 1 settled base draw, 2 hold at least five NFTs, 3 completed fusion, 4 three settled reforges, 5 self-attested Twitter share, 6 settled upgrade, 7 three distinct successful market listings, 8 five settled wheel spins. Each spin in a batch counts; same-card repeat listings do not. Claiming 5 declares sharing; the chain does not verify an external post.",
     "A TaskProgressFailed event means a completed action did not record its daily task progress. No task retry or compensation is provided; a transaction can succeed despite the missed task.",
-    "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event; never add Twitter or other self-attested claims without explicit user authorization.",
+    "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event. For self-attested off-chain actions, include a claim only when the user confirms the action happened and explicitly authorizes it; other self-attested declarations must also be truthful and explicitly authorized.",
     "Daily base, task, Agent ID and extra draw quotas are configurable. Read the on-chain allowance and task status; each round may cap lower and each draw batch is at most twenty.",
     "Unified reforge protects selected fields and rerolls every remaining field; positiveOnly affects unprotected affixes. Extra protected items are charged with a configurable growth multiplier.",
     "Upgrade consumes three distinct owned unlocked NFTs of identical quality and position. Pin revisions and max fee. queued-block locks them and settles automatically after the fixed future block; no refund. Read the current quality odds; output T is capped at5.",

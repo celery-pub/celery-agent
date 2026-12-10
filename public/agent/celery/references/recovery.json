@@ -107,7 +107,7 @@
   "randomnessMode": {
     "precedence": "Read drawMode and randomnessMode; queued-block games settle automatically.",
     "unknown-transaction": "Reconcile receipt and current inventory/request state before retrying; a prior transaction may already have paid for packs, consumed cards or settled funds.",
-    "queued-block": "Inspect the queue and original request. The keeper records the fixed target and triggers finish; verified historical headers recover missed hashes. A delayed compatible repair may preserve pending requests; no refund or reroll is available, and not every failure can be repaired.",
+    "queued-block": "Inspect the queue and original request. The keeper records the fixed target and triggers finish; verified historical headers recover missed hashes. A compatible repair may preserve pending requests; wait requirements depend on the deployed governance implementation; no refund or reroll is available, and not every failure can be repaired.",
     "queued-draw": "Inspect the original MintRequested ID and queue. A missed target needs verified recovery; no refund or reroll."
   },
   "celeryMarket": {

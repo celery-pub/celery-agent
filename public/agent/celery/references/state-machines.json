@@ -112,7 +112,7 @@
       "gate"
     ],
     "config": "candidate until final model/implementation validation and freeze; ownership acceptance does not freeze or alter rules",
-    "coreUpgrades": "CoreUpgradeManager governs delayed upgrades to each core proxy, including itself. Both settlement lanes and NFT locks must be clear; state remains at the proxy address, but compatibility and governance authority require review."
+    "coreUpgrades": "CoreUpgradeManager governs upgrades to each core proxy, including itself. The currently deployed BSC implementation requires a seven-day proposal; candidate replacements remove the wait only after they are upgraded. Both settlement lanes and NFT locks must be clear for ordinary upgrades; state remains at the proxy address, but compatibility and governance authority require review."
   },
   "receipt": {
     "success": "successful canonical receipt + confirmation threshold + expected tx + supported operation events/effects",
@@ -274,7 +274,7 @@
     "qualification": "After binding, the invitee completes a draw and is counted once. A failed callback can be retried with syncInvitee.",
     "rewards": "Initially one eligible invitee earns one draw credit; group size and credits are configurable. Each group keeps the terms saved at its first qualifying invitee's binding, including on retry. With no active group the displayed target is the latest setting; older bindings can start a group under older terms.",
     "claim": "Unclaimed credits accumulate across days; claim all at once. The credited balance expires at UTC midnight and draws still require BNB.",
-    "upgrade": "The Mint owner proposes a GameInvites implementation, waits seven days and upgrades after both settlement queues and NFT locks drain. Its state contains permanent relationships, qualification deduplication and pending rewards."
+    "upgrade": "The Mint owner proposes a GameInvites implementation and upgrades after both settlement queues and NFT locks drain. The current BSC implementation requires seven days; a proposed replacement removes that wait after upgrade. Its state contains permanent relationships, qualification deduplication and pending rewards."
   },
   "taskProgressFailure": "A TaskProgressFailed event identifies the player and task when a notification fails. The gameplay action remains complete; missed daily task progress is not retried or compensated.",
   "celeryTokenMarket": {

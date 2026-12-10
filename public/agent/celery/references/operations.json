@@ -559,7 +559,8 @@
             ],
             "optional": []
           }
-        }
+        },
+        "drawPreview": "For requestMint, each draw step summarizes the target, calldata hash, card and keeper amounts, fee-recipient balance, and estimated gas and total. A passed simulation does not establish keeper settlement readiness."
       },
       "receipt": {
         "required": [
@@ -590,7 +591,7 @@
       "Every queued gameplay request prepays a BNB keeper fee based on the request's effective gas price. By default prepare reserves three times the current RPC quote, without guaranteeing that a larger price increase will succeed. Unused value is returned immediately; request gas is separate. Reprepare keeps maxKeeperFeeWei, which is a preparation reserve rather than a separate on-chain fee cap.",
       "Task IDs: 0 self-attested check-in, 1 settled base draw, 2 hold at least five NFTs, 3 completed fusion, 4 three settled reforges, 5 self-attested Twitter share, 6 settled upgrade, 7 three distinct successful market listings, 8 five settled wheel spins. Each spin in a batch counts; same-card repeat listings do not. Claiming 5 declares sharing; the chain does not verify an external post.",
       "A TaskProgressFailed event means a completed action did not record its daily task progress. No task retry or compensation is provided; a transaction can succeed despite the missed task.",
-      "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event; never add Twitter or other self-attested claims without explicit user authorization.",
+      "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event. For self-attested off-chain actions, include a claim only when the user confirms the action happened and explicitly authorizes it; other self-attested declarations must also be truthful and explicitly authorized.",
       "Daily base, task, Agent ID and extra draw quotas are configurable. Read the on-chain allowance and task status; each round may cap lower and each draw batch is at most twenty.",
       "Unified reforge protects selected fields and rerolls every remaining field; positiveOnly affects unprotected affixes. Extra protected items are charged with a configurable growth multiplier.",
       "Upgrade consumes three distinct owned unlocked NFTs of identical quality and position. Pin revisions and max fee. queued-block locks them and settles automatically after the fixed future block; no refund. Read the current quality odds; output T is capped at5.",
