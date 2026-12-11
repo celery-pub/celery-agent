@@ -1,6 +1,7 @@
 ---
 name: celery
-description: Play Celery, an on-chain pixel-card game on BNB Smart Chain (BSC), with AI agents and Binance Agentic Wallet. Use when asked to inspect cards or daily draw quotas, claim an Agent ID identity task, plan draws, fuse eight-position sets for CEL, trade, or prepare and verify authorized gameplay transactions.
+description: Play Celery, a BNB Chain pixel-card game with Binance Agentic Wallet support. Draws cost BNB for the card, keeper prepayment and gas; they may wait indefinitely and cannot be refunded. Collect eight different positions of the same quality, fuse for CELERY and trade. Agent ID is optional; agents inspect, prepare and verify wallet-authorized actions.
+license: MIT
 ---
 
 # Celery agent
