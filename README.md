@@ -37,6 +37,8 @@ node protocol/scripts/agent.mjs --help
 
 The optional MCP server is `node protocol/scripts/mcp-server.mjs`. Read the [skill](public/agent/celery/SKILL.md), [quick start](public/agent/celery/references/quickstart.md) and [security guide](public/agent/celery/references/security.md) before using either client. The independent [static documentation](https://celery-pub.github.io/celery-agent/public/agent/) and a local checkout remain available independently of the game website.
 
+To check approval preparation and its reset, revocation, failure and changed-quote cases against synthetic state, run `node --test tests/approval.test.mjs`. The test does not connect to an RPC, a wallet or a signer, and does not send transactions; it is not a contract audit.
+
 For direct RPC, obtain and independently verify a deployment manifest for the target chain and its current contract bindings. Then set all three environment variables and omit `baseUrl` / `CELERY_BASE_URL`:
 
 ```sh
