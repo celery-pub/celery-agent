@@ -37,7 +37,7 @@ Server error codes: `SECRET_REJECTED`, `INPUT`, `INPUT_TOO_LARGE` (arguments ove
 
 ## Resources
 
-`resources/list` exposes `celery://skill` (SKILL.md) and `celery://references/*` (operations, state-machines, economy, recovery, binance, local-simulation JSON; quickstart.md; playbook.md; gameplay.md; mcp.md; security.md; randomness-and-odds.md). They come from the public Agent repository, independently of the game site. Set `CELERY_AGENT_DOCS_DIR` to a local checkout's `public/agent/celery` directory to read them without a documentation host, or `CELERY_AGENT_DOCS_URL` to a trusted static mirror of `public/agent/`.
+`resources/list` exposes `celery://skill` (SKILL.md) and `celery://references/*` (operations, state-machines, economy, recovery, binance, local-simulation JSON; quickstart.md; playbook.md; gameplay.md; mcp.md; security.md; randomness-and-odds.md). For version-matched local resources, set `CELERY_AGENT_DOCS_DIR` to the absolute path of `public/agent/celery` from the same reviewed repository revision as the client, or a separately reviewed compatible snapshot for a site download. If a configured local resource is missing or unreadable, the server returns an error instead of falling back to the network. Without this setting, resources come from the current public documentation host and can change independently of the installed client; `CELERY_AGENT_DOCS_URL` selects another trusted mirror of `public/agent/`.
 
 ## Configuration
 
@@ -46,7 +46,7 @@ For site mode, set `CELERY_BASE_URL` to the one site you trust; a different per-
 Claude Code:
 
 ```
-claude mcp add --env CELERY_BASE_URL=https://YOUR-TRUSTED-SITE celery -- node /path/to/celery/mcp-server.mjs
+claude mcp add --env CELERY_BASE_URL=https://YOUR-TRUSTED-SITE --env CELERY_AGENT_DOCS_DIR=/path/to/reviewed/celery-agent/public/agent/celery celery -- node /path/to/celery/mcp-server.mjs
 ```
 
 Claude Desktop / any `mcpServers` client:
@@ -57,13 +57,16 @@ Claude Desktop / any `mcpServers` client:
     "celery": {
       "command": "node",
       "args": ["/path/to/celery/mcp-server.mjs"],
-      "env": { "CELERY_BASE_URL": "https://YOUR-TRUSTED-SITE" }
+      "env": {
+        "CELERY_BASE_URL": "https://YOUR-TRUSTED-SITE",
+        "CELERY_AGENT_DOCS_DIR": "/path/to/reviewed/celery-agent/public/agent/celery"
+      }
     }
   }
 }
 ```
 
-The directory must contain `agent.mjs`, `package.json` and the installed `node_modules` (see SKILL.md for download, digest check and `npm install --omit=dev --ignore-scripts`).
+The server and `agent.mjs` must be in the same directory. For a reviewed public repository checkout, run `npm ci --omit=dev --ignore-scripts` at its root using the included lockfile. For a site download, see SKILL.md for its separate download, digest and installation instructions. The documentation directory above may be a separate, reviewed local copy; it is not the server or dependency directory.
 
 ## Trust and untrusted data
 

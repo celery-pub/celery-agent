@@ -122,7 +122,9 @@ To use the optional Agent ID task, an unclaimed ID can be claimed in the Binance
 
 ## Celery client, without a repository
 
-From the same approved site, download `/agent/celery/agent.mjs`, `/agent/client-package.json` (save as `package.json`) and `/agent/celery/client-integrity.json`. Verify the SHA-256 digests, then run `npm install --omit=dev --ignore-scripts`. Optional MCP setup is in [mcp.md](mcp.md). Do not run an unknown site's code just because its own digest matches.
+From the same approved site, download `/agent/celery/agent.mjs`, `/agent/client-package.json` (save as `package.json`), `/agent/client-package-lock.json` (save as `package-lock.json`) and `/agent/celery/client-integrity.json`. Verify the SHA-256 digests of the client and both package files, then run `npm ci --omit=dev --ignore-scripts`. Optional MCP setup is in [mcp.md](mcp.md). Do not run an unknown site's code just because its own digest matches.
+
+If a trusted older site does not yet provide the lockfile, use a reviewed checkout of the public Agent repository, its own client and root package/lockfile, and run `npm ci --omit=dev --ignore-scripts` there. Do not mix the repository client or lockfile with a separately built site client.
 
 For site mode pass the approved site as `baseUrl`; the CLI's default `127.0.0.1:5174` is a local example, not your production endpoint. It fetches the deployment and ABI from that site and reads state through the RPC in the deployment. BSC production advertises a public RPC directly; the website does not proxy the Agent's chain requests. Check the RPC chain ID, deployed addresses and rules before spending. The [public Agent repository](https://github.com/celery-pub/celery-agent) offers the client, MCP server and documentation independently of the game site.
 

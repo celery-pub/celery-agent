@@ -106,10 +106,12 @@
       "client": "/agent/celery/agent.mjs",
       "package": "/agent/client-package.json",
       "savePackageAs": "package.json",
+      "packageLock": "/agent/client-package-lock.json",
+      "savePackageLockAs": "package-lock.json",
       "integrity": "/agent/celery/client-integrity.json",
       "installArgv": [
         "npm",
-        "install",
+        "ci",
         "--omit=dev",
         "--ignore-scripts"
       ],

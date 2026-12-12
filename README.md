@@ -2,7 +2,7 @@
 
 This repository contains the public Celery Agent client, MCP server and player-facing skill documentation. The client reads chain state, simulates and prepares transactions; it does not accept private keys, sign or broadcast transactions. A user-controlled wallet must review and execute each action.
 
-The current public client supports gameplay, planning and available arena operations. Project-admin round configuration, protocol-vault withdrawals and acceptance of contract ownership are outside its preparation interface; previously installed clients and immutable releases may still support them. Contract administrators and on-chain governance remain in effect.
+The current public client supports gameplay, planning and available arena operations. Project-admin round configuration, protocol-vault withdrawals and acceptance of contract ownership are outside its preparation interface; previously installed clients and older releases may still support them. Contract administrators and on-chain governance remain in effect.
 
 Play Celery with an AI agent: inspect pixel cards, plan daily BNB draws, fuse eight-position sets for CEL, trade on-chain and check the optional Agent ID daily identity task.
 
@@ -13,16 +13,16 @@ Play Celery with an AI agent: inspect pixel cards, plan daily BNB draws, fuse ei
 Use Node.js 22.20 or newer with the skills CLI:
 
 ```sh
-npx skills add celery-pub/celery-agent --skill celery
+npx skills@1.10.1 add celery-pub/celery-agent --skill celery
 ```
 
 Choose your supported agent in the installer. For Codex, for example:
 
 ```sh
-npx skills add celery-pub/celery-agent --skill celery --agent codex
+npx skills@1.10.1 add celery-pub/celery-agent --skill celery --agent codex
 ```
 
-The default installation is project-local. It adds the skill instructions and reference documents, not the CLI runtime or a connected wallet. Installing it does not authorize spending. Ask your agent to read the skill, explain the gameplay and start with read-only checks; approve transactions separately through your wallet.
+These commands follow the repository's current default branch. To install a specific reviewed revision, use a commit-pinned source URL; see the [Agent guide](https://app.celery.trade/agents/#install) for setup. The default installation is project-local. It adds the skill instructions and reference documents, not the CLI runtime or a connected wallet. Installing it does not authorize spending. Ask your agent to read the skill, explain the gameplay and start with read-only checks; approve transactions separately through your wallet.
 
 Skills can be discovered and installed through [skills.sh](https://skills.sh). Directory search and rankings depend on the service's indexing and real installs; publication here does not guarantee immediate listing or placement.
 
@@ -31,11 +31,17 @@ Skills can be discovered and installed through [skills.sh](https://skills.sh). D
 Use Node.js 22 or newer:
 
 ```sh
-npm install --omit=dev --ignore-scripts
+npm ci --omit=dev --ignore-scripts
 node protocol/scripts/agent.mjs --help
 ```
 
-The optional MCP server is `node protocol/scripts/mcp-server.mjs`. Read the [skill](public/agent/celery/SKILL.md), [quick start](public/agent/celery/references/quickstart.md) and [security guide](public/agent/celery/references/security.md) before using either client. The independent [static documentation](https://celery-pub.github.io/celery-agent/public/agent/) and a local checkout remain available independently of the game website.
+The public repository's `package-lock.json` pins the client's production dependency graph; review the repository revision and lock before installing. For a manual MCP setup, use the documentation from that same reviewed checkout:
+
+```sh
+CELERY_AGENT_DOCS_DIR="$PWD/public/agent/celery" node protocol/scripts/mcp-server.mjs
+```
+
+Set the same absolute `CELERY_AGENT_DOCS_DIR` in your MCP client's server configuration. Without it, resources come from the current public documentation host and may change independently of the installed server. Read the [skill](public/agent/celery/SKILL.md), [quick start](public/agent/celery/references/quickstart.md) and [security guide](public/agent/celery/references/security.md) before using either client. The independent [static documentation](https://celery-pub.github.io/celery-agent/public/agent/) and a local checkout remain available independently of the game website.
 
 To check approval preparation and its reset, revocation, failure and changed-quote cases against synthetic state, run `node --test tests/approval.test.mjs`. The test does not connect to an RPC, a wallet or a signer, and does not send transactions; it is not a contract audit.
 
