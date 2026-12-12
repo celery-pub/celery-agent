@@ -72,11 +72,13 @@ Preserve the three `expectedRevisions` and `maxFeeUnits`, verify the Gateway app
 
 ## Wallet setup on BSC
 
-Use the current [official Binance wallet skill](https://github.com/binance/binance-skills-hub/tree/main/skills/binance-web3/binance-agentic-wallet) and its installed-version requirements. The official installation command is:
+Use the [official Binance wallet skill](https://github.com/binance/binance-skills-hub/tree/main/skills/binance-web3/binance-agentic-wallet) and its installed-version requirements. This example pins the installer and the Binance Skill source to the v1.17.0 commit checked on 2026-12-12, so the same command does not silently install a newer revision:
 
 ```sh
-npx skills add binance/binance-skills-hub/skills/binance-web3/binance-agentic-wallet
+npx skills@1.10.1 add 'binance/binance-skills-hub@3e13cce63e11233006ebc6f2bbaa3a24fb5a62e3' --skill binance-agentic-wallet
 ```
+
+Pinning is not a security audit and does not automatically provide later fixes. Before installing or upgrading, review the official source, its version requirements and [current security assessment](https://skills.sh/binance/binance-skills-hub/binance-agentic-wallet/security/snyk), and respond to the installer's prompts yourself. That assessment reported Snyk High on 2026-12-12; its result and analyzed revision may change. Choose and review a newer official revision deliberately when needed.
 
 Then follow [authentication](https://github.com/binance/binance-skills-hub/blob/main/skills/binance-web3/binance-agentic-wallet/references/authentication.md):
 
