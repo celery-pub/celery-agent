@@ -2673,14 +2673,14 @@ export async function prepare(ctx, input) {
     steps.push(step);
     return step;
   };
-  const payApproval = async (asset, spender, amount, unlimitedGateway = false) => {
+  const payApproval = async (asset, spender, amount, isGateway = false) => {
     if (asset === "bnb") {
       const balance = BigInt(await ctx.client.getBalance({ address: ctx.from, blockNumber: ctx.blockNumber }));
       must(balance >= amount, "INSUFFICIENT_BALANCE", "Insufficient BNB balance; gas is additional");
       (details.payments ||= []).push({ ...money(ctx, asset, amount), spender, note: "Native BNB; gas is additional" });
       return;
     }
-    if (unlimitedGateway && amount === 0n) return;
+    if (isGateway && amount === 0n) return;
     must(
       BigInt(await ctx.read(asset, "balanceOf", [ctx.from])) >= amount,
       "INSUFFICIENT_BALANCE",
@@ -2693,14 +2693,10 @@ export async function prepare(ctx, input) {
       ...money(ctx, asset, amount),
       spender,
       allowanceUnits: allowance,
-      ...(unlimitedGateway ? { approvalWhenNeeded: "unlimited", approvalAmountUnits: String(MAX), approvalCanBeRevoked: true,
-        approvalTarget: "Celery Gateway", note: "This unlimited allowance is reusable across supported gameplay and can be revoked. Celery Gateway is upgradeable; old approvals remain active until separately revoked." } : {}),
+      ...(isGateway ? { approvalWhenNeeded: "exact", approvalAmountUnits: String(amount), approvalCanBeRevoked: true,
+        approvalTarget: "Celery Gateway", note: "A new approval is limited to this payment. Existing sufficient allowances, including unlimited allowances, are reused and remain until spent or separately revoked. Celery Gateway is upgradeable." } : {}),
     });
     if (allowance >= amount) return;
-    if (unlimitedGateway) {
-      add(asset, "approve", [spender, MAX], "gateway-unlimited-approval");
-      return;
-    }
     if (allowance > 0n) add(asset, "approve", [spender, 0n], "reset-approval");
     add(asset, "approve", [spender, amount], "exact-approval");
   };
@@ -6524,7 +6520,7 @@ export async function queue(ctx, input) {
         command: a.command,
         reason: a.reason,
         requires,
-        ...(a.dryRun.needsApprovalFirst ? { approval: "prepare returns the approval step first; Celery Gateway approval can be unlimited, and nothing is pre-authorized by the queue" } : {}),
+        ...(a.dryRun.needsApprovalFirst ? { approval: "prepare returns any required reset and exact payment approval first; nothing is pre-authorized by the queue" } : {}),
       },
       { nativeWei: BigInt(a.cost.nativeWeiMax), celeryUnits: BigInt(a.cost.celeryUnits) },
     );
@@ -6678,8 +6674,8 @@ export const HELP = {
     "Four season trees bind chain, season contract, seasonId, tier, index, player and XP. Missing tree data is DA_UNAVAILABLE; a correct local root cannot prove an arbitrary unpublished malicious root",
     "Unified reforge protects the selected fields and rerolls the rest together; P and the current battle-stat total stay fixed. Externally locked cards cannot reforge, upgrade, fuse, transfer or list",
 
-    "No signing, broadcast, private keys, credentials or arbitrary targets; Gateway gameplay may request one reusable unlimited CEL approval after explicit wallet confirmation. The independent CELERY market requests a separate exact approval for escrow. Each approval is revocable. An upgrade can change Gateway behavior; budgets constrain intended payments, not the allowance.",
-    "With queued-block, purchase authorizes automatic opening; the queue settles draws, reforge, upgrades, fusion and wheel after the fixed future block. No refund or reroll. Block producers can influence the hash; monitor keeper availability.",
+    "No signing, broadcast, private keys, credentials or arbitrary targets. New Gateway gameplay approvals cover the prepared CEL payment, and the independent CELERY market uses a separate exact escrow approval. Existing sufficient allowances, including unlimited ones, are reused until spent or revoked. Gateway is upgradeable; review every approval and current allowance.",
+    "With queued-block, purchase authorizes automatic opening; the queue settles draws, reforge, upgrades, fusion and wheel after the earliest eligible future block. No refund or reroll. Block producers can influence the hash, and an authorized recorder can influence selected-block outcomes through timing; monitor keeper availability.",
     "prepare reports a fixed-block gas estimate, current gas price and advisory limit for queued entries; these can change, and gasLimit is never silently passed to the Binance wallet",
     "inspect includeAttributes=true requires 1-20 explicit tokenIds and reads their bounded extension attributes through GameNFT; owner-controlled attribute code can be upgraded after a delay",
     "Money inputs are raw decimal strings for the selected asset; timestamps are Unix seconds; native value is a raw wei string copied from the prepared transaction (nonzero for BNB draws and CELERY market purchases)",
@@ -6692,14 +6688,14 @@ export const HELP = {
     "claimTasks requires an explicit, unique taskIds list, pins the UTC day and verifies every TaskClaimed event. For self-attested off-chain actions, include a claim only when the user confirms the action happened and explicitly authorizes it; other self-attested declarations must also be truthful and explicitly authorized.",
     "Daily base, task, Agent ID and extra draw quotas are configurable. Read the on-chain allowance and task status; each round may cap lower and each draw batch is at most twenty.",
     "Unified reforge protects selected fields and rerolls every remaining field; positiveOnly affects unprotected affixes. Extra protected items are charged with a configurable growth multiplier.",
-    "Upgrade consumes three distinct owned unlocked NFTs of identical quality and position. Pin revisions and max fee. queued-block locks them and settles automatically after the fixed future block; no refund. Read the current quality odds; output T is capped at5.",
+    "Upgrade consumes three distinct owned unlocked NFTs of identical quality and position. Pin revisions and max fee. queued-block locks them and settles after the earliest eligible future block; no refund. Read the current quality odds; output T is capped at5.",
     "Tier upgrade locks the main and two matching materials and the fee. queued-block settles automatically with no refund. Success raises T and battle stats; failure keeps main. Both outcomes consume materials and fee. Pin revisions and fee.",
     "Draw T odds are published by rules.initialSetWeights(packTier) and can change for new requests; existing cards retain their T. Read the current rules and pending request version.",
     "Register once with a permanent parentCode before a qualifying draw; a registered code is required. Each bound invitee counts at most once after a completed draw. Default one invitee earns one draw credit; the group size and credits are configurable.",
     "claimInviteCredits claims all accumulated credits, valid on the current UTC day; draws still cost BNB. syncInvitee can retry a missed qualifying notification. Fusion has no invitation commission.",
     "NFT base values use0.01 CELERY steps and render with two decimals; CELERY remains18 decimals. Preserve raw integer amounts and never round ERC20 calldata to display precision",
     "Fusion burns NFTs and mints CELERY",
-    "CelWheel spin and spinBatch reuse current Celery Gateway allowance or prepare an unlimited CELERY allowance for explicit wallet confirmation. Each request settles FIFO using its actual pool; the spin budget is stake times count. Queued spins cannot be refunded.",
+    "CelWheel spin and spinBatch reuse sufficient Celery Gateway allowance or prepare an exact CELERY approval for explicit wallet confirmation. Each request settles FIFO using its actual pool; the spin budget is stake times count. Queued spins cannot be refunded.",
     "claimNative([to]) pulls the caller's WHOLE Treasury claimableNative (deferred BNB market refunds and payouts): no approval, no value, only the credited account can claim and `to` may be any address. It must have claimableNative>0 (NOTHING_TO_CLAIM); details.claim carries claimableWei, estimatedGasWei, worthClaiming (claimable >= 2x estimated gas) and a warning below the threshold, which is advisory only",
     "claimGatewayNative([to]) pulls the original recipient's whole Celery Gateway nativeClaimable balance; this is distinct from Treasury claimNative. It is a separate wallet-authorized transaction, with the same advisory gas comparison.",
     "plan, queue and advise are read-only planners bound to one block (queue is plan expanded into a to-do list; steps whose input depends on an earlier result carry input:null and must be replanned): plan honors budget (default zero spend, only free actions) and only lists actions that passed a prepare dry run; advise reports fusion sets, missing positions and EV numbers with an assumptions field, never guesses an EV that the rules config cannot support",

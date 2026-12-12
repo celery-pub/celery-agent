@@ -3,13 +3,13 @@
   "name": "trade.celery/celery",
   "title": "Celery — BSC Pixel Card Game",
   "description": "Play Celery on BSC: inspect, plan, simulate and prepare gameplay with Agent ID; never signs.",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "websiteUrl": "https://app.celery.trade/agents/",
   "repository": { "url": "https://github.com/celery-pub/celery-agent", "source": "github" },
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/celery-pub/celery-agent/releases/download/mcp-v1.0.3/celery-mcp-1.0.3.mcpb",
+      "identifier": "https://github.com/celery-pub/celery-agent/releases/download/mcp-v1.0.4/celery-mcp-1.0.4.mcpb",
       "transport": { "type": "stdio" }
     }
   ]

@@ -2,7 +2,7 @@
 
 Verify the network, deployment addresses and contract source before preparing transactions. Inspect current balances, card ownership, orders and pending requests, then check the transaction target, amounts, fees and gas in the wallet before signing. Never share private keys, seed phrases or passwords.
 
-CELERY gameplay uses the Gateway allowance. A reusable approval can exceed the amount of a single action; review it in the wallet and revoke it when no longer needed. The independent CELERY market uses a separate approval. Listing an NFT authorizes a sale on the listed terms until it expires or is cancelled; revoking an NFT approval does not cancel the listing.
+CELERY gameplay uses the Gateway allowance. When it is insufficient, this client prepares an approval for the payment amount, potentially after a separate reset of an existing nonzero allowance. Verify the spender and amount in the wallet, confirm each receipt and reprepare; a changed quote may need another authorization and gas. A sufficient existing allowance is reused, including an unlimited approval from an older client or an explicit wallet action. Existing approvals do not change automatically and can outlive a planner budget or Gateway upgrade. Review and revoke any unwanted allowance separately with `approveToken` (`asset: "celery"`, `spender: "gateway"`, `amountUnits: "0"`) or in the wallet. Even a finite unspent allowance is exposed to Gateway upgrades. The independent CELERY market uses a separate approval. Listing an NFT authorizes a sale on the listed terms until it expires or is cancelled; revoking an NFT approval does not cancel the listing.
 
 ## Queued settlement
 

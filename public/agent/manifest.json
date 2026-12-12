@@ -331,7 +331,7 @@
       ],
       "steps": [
         "inspect-limits-outcome-table-and-randomness-mode",
-        "reuse-allowance-or-request-unlimited-gateway-approval-when-needed",
+        "reuse-allowance-or-request-exact-gateway-approval-when-needed",
         "verify-and-reprepare-spin",
         "wallet-preview-and-authorized-execute",
         "verify-request-then-inspect-automatic-settlement",
