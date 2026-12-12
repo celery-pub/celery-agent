@@ -84,7 +84,9 @@
     ],
     "wait": "Keep this verify running in the foreground until it returns PAIRING_REQUIRED or a terminal result. PAIRING_REQUIRED means App confirmation succeeded but sign-in is not complete.",
     "pairing": {
-      "codeSource": "Only after PAIRING_REQUIRED, ask the user for the six-character code displayed in the Binance App. The CLI does not return it. Never guess, reuse, log or publish the code, and do not send it to Celery.",
+      "codeSource": "Only after PAIRING_REQUIRED, the user may enter the six-character App code in a private terminal on the same machine and OS account as the agent's wallet session; see quickstart.md. The CLI does not return the code. If the user instead chooses the official agent-assisted flow, receiving the code exposes it to the agent's conversation context. Never guess, reuse, log or publish the code, and do not send it to Celery.",
+      "privateTerminal": "The user runs the second auth verify locally in an unrecorded terminal; the CLI receives the code as an argument visible briefly to other local processes. The agent must not ask for or ingest that code when this option is chosen.",
+      "submitCondition": "Use the argv template only if the user chooses to supply the code to the agent; otherwise the user submits it in the private terminal.",
       "submitArgvTemplate": [
         "baw",
         "auth",
@@ -96,7 +98,7 @@
         "--json"
       ],
       "success": "Require success=true and data.status=SUCCESS, then run baw wallet status --json and require data.status=CONNECTED.",
-      "incorrectCode": "On PAIRING_CODE_INVALID, show attemptsLeft and ask the user to re-enter the App code; do not guess. Follow the official reference if the pairing locks."
+      "incorrectCode": "On PAIRING_CODE_INVALID, show attemptsLeft and have the user re-enter the App code using the same chosen method; do not guess. Follow the official reference if the pairing locks."
     },
     "expiration": "For an expired or terminal sign-in, follow the official authentication reference and start a fresh signin when appropriate; do not reuse an expired qrCodeId."
   },

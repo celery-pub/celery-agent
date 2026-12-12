@@ -89,13 +89,22 @@ baw auth signin --json
 # Open the returned urlForWeb and wait for the user to confirm in the Binance App.
 # Use the actual qrCodeId returned by signin; this waits for PAIRING_REQUIRED:
 baw auth verify --qrCodeId ACTUAL_QR_CODE_ID --json
-# After PAIRING_REQUIRED, use the code the user sees in the Binance App:
-baw auth verify --qrCodeId ACTUAL_QR_CODE_ID --code USER_SUPPLIED_CODE --json
-# After SUCCESS, confirm the CLI is connected:
-baw wallet status --json
 ```
 
-Run this official wallet flow on the user's own device. The CLI returns `urlForWeb` and `qrCodeId`, not a pairing code. If sign-in returns `ALREADY_CONNECTED`, skip pairing and recheck wallet status. Otherwise, after confirming that the returned URL is a Binance-owned destination, open and share it unchanged; let the user confirm in the Binance App. Keep the first `auth verify` running in the foreground until it returns `PAIRING_REQUIRED` or a terminal result; `PAIRING_REQUIRED` is not a completed sign-in. Only then ask for the six-character code shown in the Binance App and supply it to the second `auth verify`. Never guess, reuse, log or publish the code. Require `SUCCESS`, then check that `wallet status` reports `CONNECTED`. Follow the official authentication reference for incorrect codes, expired sign-ins and other errors. Celery must not host its own Agentic Wallet QR login, collect pairing codes on the Celery website, relay authentication responses to its server, store a wallet session on the game server, or ask for a seed/private key.
+Run this official wallet flow on the user's own device. The CLI returns `urlForWeb` and `qrCodeId`, not a pairing code. If sign-in returns `ALREADY_CONNECTED`, skip pairing and recheck wallet status. Otherwise, after confirming that the returned URL is a Binance-owned destination, open and share it unchanged; let the user confirm in the Binance App. Keep the first `auth verify` running in the foreground until it returns `PAIRING_REQUIRED` or a terminal result; `PAIRING_REQUIRED` is not a completed sign-in.
+
+After `PAIRING_REQUIRED`, the user can enter the App's six-character code in a private terminal on the same machine and OS account as the agent's wallet session. This keeps the code out of the agent conversation and shell history; use a terminal whose input is not recorded by the agent. For example, in Bash, the **user** can run:
+
+```bash
+set +x
+read -r -p 'qrCodeId from signin: ' CELERY_BAW_QR_ID
+read -r -s -p 'Binance App pairing code: ' CELERY_BAW_PAIR_CODE
+printf '\n'
+baw auth verify --qrCodeId "$CELERY_BAW_QR_ID" --code "$CELERY_BAW_PAIR_CODE" --json
+unset CELERY_BAW_PAIR_CODE CELERY_BAW_QR_ID
+```
+
+The CLI receives the code as a command argument, which other processes on the same machine may be able to inspect briefly; use a trusted local environment. If the user cannot access that wallet session directly, the official flow allows the user to give the code to the agent, which puts it in the agent's conversation context. Follow the user's choice and do not guess, reuse, log or publish the code. Require `SUCCESS`, then run `baw wallet status --json` and require `CONNECTED`. Follow the official authentication reference for incorrect codes, expired sign-ins and other errors. Celery must not host its own Agentic Wallet QR login, collect pairing codes on the Celery website, relay authentication responses to its server, store a wallet session on the game server, or ask for a seed/private key.
 
 Run these checks on the agent's own device:
 
