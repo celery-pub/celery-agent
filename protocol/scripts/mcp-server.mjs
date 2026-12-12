@@ -6,8 +6,8 @@
 // keys/mnemonics. Every tool call spawns `node <this directory>/agent.mjs COMMAND 'JSON'` with an argv array (no shell).
 // stdout carries ONLY protocol messages; diagnostics go to stderr.
 import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative as pathRelative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -30,7 +30,6 @@ const TIMEOUT_MS = Math.min(
 const SECRET_KEY = /priv(ate)?[_\-\s]?key|privkey|mnemonic|seed|secret|keystore|passw(or)?d|passphrase/i;
 const DIRECT_ENV_KEYS = ["CELERY_AGENT_DEPLOYMENT_FILE", "CELERY_AGENT_ABI_FILE", "CELERY_AGENT_RPC_URL"];
 const CHILD_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot", "NODE_EXTRA_CA_CERTS", ...DIRECT_ENV_KEYS];
-const PUBLIC_DOCS = "https://raw.githubusercontent.com/celery-pub/celery-agent/main/public/agent/";
 
 const log = (...a) => process.stderr.write(`[celery-mcp] ${a.join(" ")}\n`);
 
@@ -481,20 +480,47 @@ function resourcesList() {
   return { resources: RES.map(([uri, name, , title, mimeType]) => ({ uri, name, title, mimeType, description: "Static public Agent documentation; local copies or configured mirrors may be used." })) };
 }
 
+async function localResource(path) {
+  if ((await stat(path)).size > MAX_RESOURCE_BYTES) throw Error("resource too large");
+  const content = await readFile(path);
+  if (content.length > MAX_RESOURCE_BYTES) throw Error("resource too large");
+  return content.toString("utf8");
+}
+
+async function sameInstallResource(relative) {
+  // Recognize only the checkout / MCPB layout, not arbitrary nearby files.
+  if (basename(DIR) !== "scripts" || basename(dirname(DIR)) !== "protocol") throw Error("unknown installation layout");
+  const root = resolve(DIR, "../..");
+  const docs = join(root, "public", "agent", "celery");
+  const [actualRoot, actualDocs] = await Promise.all([realpath(root), realpath(docs)]);
+  if (actualDocs !== join(actualRoot, "public", "agent", "celery")) throw Error("documentation is outside the installation");
+  const path = await realpath(resolve(actualDocs, relative));
+  const within = pathRelative(actualDocs, path);
+  if (!within || within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within)) throw Error("resource is outside the documentation directory");
+  return localResource(path);
+}
+
 async function resourcesRead(params) {
   const r = RES.find(([uri]) => uri === params?.uri);
   if (typeof params?.uri !== "string") throw new RpcError(-32602, "resources/read requires params.uri");
   if (!r) throw new RpcError(-32002, `Resource not found: ${params.uri}`);
   const relative = r[2].replace(/^\/agent\/celery\//, "");
-  if (process.env.CELERY_AGENT_DOCS_DIR) {
+  if (process.env.CELERY_AGENT_DOCS_DIR !== undefined) {
     try {
+      if (!process.env.CELERY_AGENT_DOCS_DIR.trim()) throw Error("empty documentation directory");
       const path = resolve(process.env.CELERY_AGENT_DOCS_DIR, relative);
-      if ((await stat(path)).size > MAX_RESOURCE_BYTES) throw Error("resource too large");
-      return { contents: [{ uri: r[0], mimeType: r[4], text: await readFile(path, "utf8") }] };
-    } catch { throw new RpcError(-32603, "could not read the configured local Agent documentation"); }
+      return { contents: [{ uri: r[0], mimeType: r[4], text: await localResource(path) }] };
+    } catch { throw new RpcError(-32603, "could not read the configured CELERY_AGENT_DOCS_DIR; set it to a reviewed directory or unset it to use another source"); }
+  }
+  if (process.env.CELERY_AGENT_DOCS_URL === undefined) {
+    try {
+      return { contents: [{ uri: r[0], mimeType: r[4], text: await sameInstallResource(relative) }] };
+    } catch {
+      throw new RpcError(-32603, "could not read Agent documentation from this installation; set CELERY_AGENT_DOCS_DIR to a reviewed local copy or explicitly set CELERY_AGENT_DOCS_URL to a trusted mirror");
+    }
   }
   try {
-    const base = checkBaseUrl(process.env.CELERY_AGENT_DOCS_URL || PUBLIC_DOCS);
+    const base = checkBaseUrl(process.env.CELERY_AGENT_DOCS_URL);
     if (!base.pathname.endsWith("/")) base.pathname += "/";
     const url = new URL(`celery/${relative}`, base).href;
     const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) });
@@ -503,7 +529,7 @@ async function resourcesRead(params) {
     if (buf.length > MAX_RESOURCE_BYTES) throw new Error("resource too large");
     return { contents: [{ uri: r[0], mimeType: r[4], text: buf.toString("utf8") }] };
   } catch (e) {
-    throw new RpcError(-32603, `could not fetch static Agent documentation: ${e.message}`);
+    throw new RpcError(-32603, `could not fetch static Agent documentation from CELERY_AGENT_DOCS_URL: ${e.message}`);
   }
 }
 

@@ -37,7 +37,13 @@ Server error codes: `SECRET_REJECTED`, `INPUT`, `INPUT_TOO_LARGE` (arguments ove
 
 ## Resources
 
-`resources/list` exposes `celery://skill` (SKILL.md) and `celery://references/*` (operations, state-machines, economy, recovery, binance, local-simulation JSON; quickstart.md; playbook.md; gameplay.md; mcp.md; security.md; randomness-and-odds.md). For version-matched local resources, set `CELERY_AGENT_DOCS_DIR` to the absolute path of `public/agent/celery` from the same reviewed repository revision as the client, or a separately reviewed compatible snapshot for a site download. If a configured local resource is missing or unreadable, the server returns an error instead of falling back to the network. Without this setting, resources come from the current public documentation host and can change independently of the installed client; `CELERY_AGENT_DOCS_URL` selects another trusted mirror of `public/agent/`.
+`resources/list` exposes `celery://skill` (SKILL.md) and `celery://references/*` (operations, state-machines, economy, recovery, binance, local-simulation JSON; quickstart.md; playbook.md; gameplay.md; mcp.md; security.md; randomness-and-odds.md). The server chooses resources in this order:
+
+1. `CELERY_AGENT_DOCS_DIR`, if set, is an absolute path to reviewed local `public/agent/celery` documents. A missing or unreadable resource returns an error; no other source is tried.
+2. Otherwise, `CELERY_AGENT_DOCS_URL`, if explicitly set, selects a trusted mirror of `/agent/`. The server reads its `celery/` documents. A mirror can change independently of the installed client, so review its content and compatibility.
+3. If neither is set, a server in the repository checkout or extracted MCP bundle uses `public/agent/celery` from the same installation. If those documents are unavailable, `resources/read` explains how to configure a source; there is no implicit network fallback. A standalone site download must set a reviewed local directory or explicitly choose a trusted mirror. Empty settings are configuration errors.
+
+Local documents stay at their installed version. Review and update them together with a compatible client when gameplay or interfaces change. These settings do not choose the deployment manifest or ABI: for site mode, verify the trusted site's current files; for direct RPC, refresh and verify the local deployment snapshot after contract changes. Documentation can inform a decision but cannot authorize spending or override the user's choices.
 
 ## Configuration
 

@@ -148,8 +148,8 @@
         "CELERY_AGENT_DEPLOYMENT_FILE": "Path to a verified local deployment manifest (required in direct mode)",
         "CELERY_AGENT_ABI_FILE": "Path to a verified compatible ABI manifest (required in direct mode)",
         "CELERY_AGENT_RPC_URL": "Independent chain RPC URL (required in direct mode)",
-        "CELERY_AGENT_DOCS_DIR": "Optional local public/agent/celery directory for offline resources",
-        "CELERY_AGENT_DOCS_URL": "Optional trusted static mirror of public/agent/"
+        "CELERY_AGENT_DOCS_DIR": "Reviewed local public/agent/celery directory; takes precedence and does not fall back",
+        "CELERY_AGENT_DOCS_URL": "Explicit trusted static mirror of /agent/; otherwise use documents from the same checkout or MCP bundle"
       },
       "readPrepareOnly": true,
       "acceptsPrivateKeys": false,
