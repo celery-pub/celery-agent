@@ -4,7 +4,11 @@
 
 Agents should use these tools and direct RPC instead of automating the game UI. See [quickstart.md](quickstart.md) for the main collection-to-fusion path and Binance wallet setup.
 
-**It never signs, broadcasts or accepts private keys, mnemonics, seeds, keystores or passwords.** Any argument key that looks like a secret (at any depth) is refused before the agent runs. Every result is a transaction PLAN: the agent executes it through the user-authorized official wallet flow (Binance Agentic Wallet, see [binance.json](binance.json)) and then verifies it with `celery_receipt` (`verified:true`) and a fresh `celery_inspect`.
+**It never signs or broadcasts and does not need private keys, mnemonics, seeds, keystores or passwords.** Argument keys matching known sensitive-field patterns are refused before the agent runs. Every result is a transaction PLAN: the agent executes it through the user-authorized official wallet flow (Binance Agentic Wallet, see [binance.json](binance.json)) and then verifies it with `celery_receipt` (`verified:true`) and a fresh `celery_inspect`.
+
+Never request, receive, relay or log a wallet pairing code. The wallet owner completes Binance pairing in a private terminal on the trusted machine and OS account that holds the wallet session; if that is unavailable, stop pairing until they can access it privately. The MCP server rejects explicitly named pairing-code, API-key and session, access, refresh, auth or API-token fields; name checks cannot detect secrets in arbitrary fields or in an agent conversation. See [quickstart](quickstart.md#wallet-setup-on-bsc).
+
+Previously installed clients and immutable MCP bundles do not update when this guide changes. Install a reviewed updated version when available to receive its protections.
 
 ## Tools
 

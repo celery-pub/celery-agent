@@ -80,7 +80,7 @@ npx skills@1.10.1 add 'binance/binance-skills-hub@3e13cce63e11233006ebc6f2bbaa3a
 
 Pinning is not a security audit and does not automatically provide later fixes. Before installing or upgrading, review the official source, its version requirements and [current security assessment](https://skills.sh/binance/binance-skills-hub/binance-agentic-wallet/security/snyk), and respond to the installer's prompts yourself. That assessment reported Snyk High on 2026-12-12; its result and analyzed revision may change. Choose and review a newer official revision deliberately when needed.
 
-Then follow [authentication](https://github.com/binance/binance-skills-hub/blob/main/skills/binance-web3/binance-agentic-wallet/references/authentication.md):
+The wallet owner can complete [official authentication](https://github.com/binance/binance-skills-hub/blob/main/skills/binance-web3/binance-agentic-wallet/references/authentication.md) in a private terminal on the trusted machine and OS account that holds the wallet session. Celery and its agents must never request, receive, relay or log the wallet pairing code, even if another guide suggests sharing it with an agent. The **user** runs these commands in that terminal:
 
 ```sh
 baw wallet status --json
@@ -91,9 +91,9 @@ baw auth signin --json
 baw auth verify --qrCodeId ACTUAL_QR_CODE_ID --json
 ```
 
-Run this official wallet flow on the user's own device. The CLI returns `urlForWeb` and `qrCodeId`, not a pairing code. If sign-in returns `ALREADY_CONNECTED`, skip pairing and recheck wallet status. Otherwise, after confirming that the returned URL is a Binance-owned destination, open and share it unchanged; let the user confirm in the Binance App. Keep the first `auth verify` running in the foreground until it returns `PAIRING_REQUIRED` or a terminal result; `PAIRING_REQUIRED` is not a completed sign-in.
+The CLI returns `urlForWeb` and `qrCodeId`, not a pairing code. If sign-in returns `ALREADY_CONNECTED`, skip pairing and recheck wallet status. Otherwise, the user checks that the returned URL is a Binance-owned destination, opens it unchanged and confirms in the Binance App. Keep the first `auth verify` running in the foreground until it returns `PAIRING_REQUIRED` or a terminal result; `PAIRING_REQUIRED` is not a completed sign-in.
 
-After `PAIRING_REQUIRED`, the user can enter the App's six-character code in a private terminal on the same machine and OS account as the agent's wallet session. This keeps the code out of the agent conversation and shell history; use a terminal whose input is not recorded by the agent. For example, in Bash, the **user** can run:
+After `PAIRING_REQUIRED`, the user enters the App's six-character code in that private terminal, with input not recorded by the agent. Do not enter it into a Celery website, MCP tool, agent conversation or project service. For example, in Bash, the **user** can run:
 
 ```bash
 set +x
@@ -104,7 +104,7 @@ baw auth verify --qrCodeId "$CELERY_BAW_QR_ID" --code "$CELERY_BAW_PAIR_CODE" --
 unset CELERY_BAW_PAIR_CODE CELERY_BAW_QR_ID
 ```
 
-The CLI receives the code as a command argument, which other processes on the same machine may be able to inspect briefly; use a trusted local environment. If the user cannot access that wallet session directly, the official flow allows the user to give the code to the agent, which puts it in the agent's conversation context. Follow the user's choice and do not guess, reuse, log or publish the code. Require `SUCCESS`, then run `baw wallet status --json` and require `CONNECTED`. Follow the official authentication reference for incorrect codes, expired sign-ins and other errors. Celery must not host its own Agentic Wallet QR login, collect pairing codes on the Celery website, relay authentication responses to its server, store a wallet session on the game server, or ask for a seed/private key.
+The CLI receives the code as a command argument, which other processes on the same machine may be able to inspect briefly; use a trusted local environment. If the user cannot privately access the wallet session on that machine and OS account, stop pairing until they can; do not ask them to send the code as a fallback. Require `SUCCESS`, then let the user run `baw wallet status --json` and confirm `CONNECTED`. For `PAIRING_CODE_INVALID`, the user may re-enter the code in the same private terminal while attempts remain; consult the official reference for statuses and expired or locked sign-in errors, while keeping code entry private as described here. Celery must not host its own Agentic Wallet QR login, collect pairing codes, relay authentication responses to its server, store a wallet session on the game server, or ask for a seed/private key.
 
 Run these checks on the agent's own device:
 

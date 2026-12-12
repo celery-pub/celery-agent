@@ -21,7 +21,7 @@
         "--json"
       ],
       "require": "success=true and data.status=CONNECTED",
-      "onDisconnected": "Run official auth flow; do not assume App success implies CLI connected"
+      "onDisconnected": "The wallet owner completes the official auth flow privately on the trusted machine and OS account with the wallet session; never ask for or receive the pairing code. Do not assume App success implies CLI connected."
     },
     {
       "argv": [
@@ -66,13 +66,14 @@
     }
   ],
   "authentication": {
+    "operator": "The wallet owner runs authentication in a private terminal on the trusted machine and OS account with the wallet session. Celery and its agents must never request, receive, relay or log the wallet pairing code.",
     "signinArgv": [
       "baw",
       "auth",
       "signin",
       "--json"
     ],
-    "show": "After checking it is a Binance-owned destination, open and share the returned urlForWeb unchanged. The CLI returns no pairing code; the user confirms in the Binance App.",
+    "show": "The wallet owner checks that the returned urlForWeb is a Binance-owned destination, opens it unchanged privately, and confirms in the Binance App. The CLI returns no pairing code.",
     "onAlreadyConnected": "If signin returns ALREADY_CONNECTED, skip pairing and recheck baw wallet status --json.",
     "verifyArgvTemplate": [
       "baw",
@@ -84,21 +85,11 @@
     ],
     "wait": "Keep this verify running in the foreground until it returns PAIRING_REQUIRED or a terminal result. PAIRING_REQUIRED means App confirmation succeeded but sign-in is not complete.",
     "pairing": {
-      "codeSource": "Only after PAIRING_REQUIRED, the user may enter the six-character App code in a private terminal on the same machine and OS account as the agent's wallet session; see quickstart.md. The CLI does not return the code. If the user instead chooses the official agent-assisted flow, receiving the code exposes it to the agent's conversation context. Never guess, reuse, log or publish the code, and do not send it to Celery.",
-      "privateTerminal": "The user runs the second auth verify locally in an unrecorded terminal; the CLI receives the code as an argument visible briefly to other local processes. The agent must not ask for or ingest that code when this option is chosen.",
-      "submitCondition": "Use the argv template only if the user chooses to supply the code to the agent; otherwise the user submits it in the private terminal.",
-      "submitArgvTemplate": [
-        "baw",
-        "auth",
-        "verify",
-        "--qrCodeId",
-        "${signin.data.qrCodeId}",
-        "--code",
-        "${user.pairingCode}",
-        "--json"
-      ],
-      "success": "Require success=true and data.status=SUCCESS, then run baw wallet status --json and require data.status=CONNECTED.",
-      "incorrectCode": "On PAIRING_CODE_INVALID, show attemptsLeft and have the user re-enter the App code using the same chosen method; do not guess. Follow the official reference if the pairing locks."
+      "codeSource": "Only after PAIRING_REQUIRED, the wallet owner enters the App code in their private terminal; see quickstart.md. Never request or receive the code in Celery, an agent conversation or a project service.",
+      "privateTerminal": "The user runs the second auth verify locally in an unrecorded terminal on the same trusted machine and OS account as the wallet session. The CLI receives the code as an argument visible briefly to other local processes.",
+      "onUnavailable": "If the wallet owner cannot privately access that session, stop pairing until they can; do not ask for the code as a fallback.",
+      "success": "Require success=true and data.status=SUCCESS, then have the user run baw wallet status --json and confirm data.status=CONNECTED.",
+      "incorrectCode": "On PAIRING_CODE_INVALID, the user re-enters the App code in the private terminal while attempts remain. Follow the official reference if the pairing locks."
     },
     "expiration": "For an expired or terminal sign-in, follow the official authentication reference and start a fresh signin when appropriate; do not reuse an expired qrCodeId."
   },

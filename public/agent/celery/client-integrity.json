@@ -5,7 +5,7 @@
     "agent.mjs": "9449bfb6c0ce0ec5b7b8ab870b4fb197006f20d86fa641cd78af5e7d958cedee",
     "package.json": "0f8d16da3060515398599d83a399a7fb5c7f3584511825c21a389c4ebcaeb9eb",
     "package-lock.json": "b184f06906efc13196e0e5702274f3ab3a03577d3159d8d4f067cc097bed82c9",
-    "mcp-server.mjs": "f3d4ff0845d133bd482ecee6bc36b576f8d549d56f9ac11a8f7f3378f7fe41e4"
+    "mcp-server.mjs": "21772190bdbbf930cb4421c79f6bd29cdc36e497fabbc26251e3c80f3555c999"
   },
   "sources": {
     "agent.mjs": "/agent/celery/agent.mjs",

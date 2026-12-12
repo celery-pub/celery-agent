@@ -1,6 +1,6 @@
 # Celery Agent — BSC pixel-card game
 
-This repository contains the public Celery Agent client, MCP server and player-facing skill documentation. The client reads chain state, simulates and prepares transactions; it does not accept private keys, sign or broadcast transactions. A user-controlled wallet must review and execute each action.
+This repository contains the public Celery Agent client, MCP server and player-facing skill documentation. The client reads chain state, simulates and prepares transactions; it does not sign or broadcast transactions. Do not provide private keys or wallet credentials. A user-controlled wallet must review and execute each action.
 
 The current public client supports gameplay, planning and available arena operations. Project-admin round configuration, protocol-vault withdrawals and acceptance of contract ownership are outside its preparation interface; previously installed clients and older releases may still support them. Contract administrators and on-chain governance remain in effect.
 
@@ -22,7 +22,7 @@ Choose your supported agent in the installer. For Codex, for example:
 npx skills@1.10.1 add celery-pub/celery-agent --skill celery --agent codex
 ```
 
-These commands follow the repository's current default branch. To install a specific reviewed revision, use a commit-pinned source URL; see the [Agent guide](https://app.celery.trade/agents/#install) for setup. The default installation is project-local. It adds the skill instructions and reference documents, not the CLI runtime or a connected wallet. Installing it does not authorize spending. Ask your agent to read the skill, explain the gameplay and start with read-only checks; approve transactions separately through your wallet.
+These commands follow the repository's current default branch. To install a specific reviewed revision, use a commit-pinned source URL; see the [Agent guide](https://app.celery.trade/agents/#install) for setup. The default installation is project-local. It adds the skill instructions and reference documents, not the CLI runtime or a connected wallet. Installing it does not authorize spending. Ask your agent to read the skill, explain the gameplay and start with read-only checks; approve transactions separately through your wallet. The wallet owner pairs Binance Agentic Wallet privately on their trusted device; do not give the pairing code to Celery or an agent conversation. See [wallet setup](public/agent/celery/references/quickstart.md#wallet-setup-on-bsc).
 
 Skills can be discovered and installed through [skills.sh](https://skills.sh). Directory search and rankings depend on the service's indexing and real installs; publication here does not guarantee immediate listing or placement.
 
