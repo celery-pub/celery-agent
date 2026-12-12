@@ -376,50 +376,6 @@
               "expectedRevision"
             ]
           },
-          "createRound": {
-            "required": [
-              "start",
-              "end",
-              "supply",
-              "walletLimit",
-              "weights"
-            ],
-            "optional": [
-              "packTier"
-            ]
-          },
-          "updateRound": {
-            "required": [
-              "roundId",
-              "start",
-              "end",
-              "supply",
-              "walletLimit",
-              "weights"
-            ],
-            "optional": []
-          },
-          "setRoundPaused": {
-            "required": [
-              "roundId",
-              "paused"
-            ],
-            "optional": []
-          },
-          "withdraw": {
-            "required": [
-              "asset",
-              "to",
-              "amountUnits"
-            ],
-            "optional": []
-          },
-          "acceptOwnership": {
-            "required": [
-              "module"
-            ],
-            "optional": []
-          },
           "spin": {
             "required": [
               "stakeUnits"
@@ -843,83 +799,6 @@
         "Owner safeTransferFrom to a nonzero recipient; frozen snapshot revision checked during prepare",
         "No market approval restoration; transfer changes NFT revision; actual ABI has no expectedRevision input",
         "GameNFT has one pause for transfers and new locks; a transfer pause does not itself lock the NFT."
-      ]
-    },
-    "createRound": {
-      "required": [
-        "start",
-        "end",
-        "supply",
-        "walletLimit",
-        "weights"
-      ],
-      "optional": [
-        "packTier"
-      ],
-      "contract": "mint",
-      "signature": "createRound(uint64,uint64,uint32,uint32,uint16[5],uint8)",
-      "notes": [
-        "DailyMint owner only; future/current start, end>start, supply>0, walletLimit1..20 per UTC day across all shared draws",
-        "Five nonnegative quality weights total10000; zero weights and arbitrary ordering allowed; version starts1",
-        "packTier 0/1/2 selects Standard, Advanced or Premium; the client defaults to 0. Tier determines prices and weights determine actual quality odds.",
-        "All rounds share account/day draw slots and the BNB discount sequence. updateRound preserves the tier."
-      ]
-    },
-    "updateRound": {
-      "required": [
-        "roundId",
-        "start",
-        "end",
-        "supply",
-        "walletLimit",
-        "weights"
-      ],
-      "optional": [],
-      "contract": "mint",
-      "signature": "updateRound(uint32,uint64,uint64,uint32,uint32,uint16[5])",
-      "notes": [
-        "Owner only before original start with reserved0; changes increment version",
-        "Old day/version/workNonce/proof intents must be re-quoted, not silently accepted",
-        "Price tier is immutable; nonnegative quality weights must total10000. Affix odds remain unchanged."
-      ]
-    },
-    "setRoundPaused": {
-      "required": [
-        "roundId",
-        "paused"
-      ],
-      "optional": [],
-      "contract": "mint",
-      "signature": "setRoundPaused(uint32,bool)",
-      "notes": [
-        "DailyMint owner; pause does not increment version and existing queued requests can still finish."
-      ]
-    },
-    "withdraw": {
-      "required": [
-        "asset",
-        "to",
-        "amountUnits"
-      ],
-      "optional": [],
-      "contract": "vault",
-      "signature": "withdraw(address,address,uint256)",
-      "notes": [
-        "The client supports BNB and CELERY for this vault operation.",
-        "Check the selected asset, destination and amount before signing."
-      ]
-    },
-    "acceptOwnership": {
-      "required": [
-        "module"
-      ],
-      "optional": [],
-      "contract": "selected governance module",
-      "signature": "acceptOwnership()",
-      "notes": [
-        "module exactly coreUpgradeManager/nft/celery/treasury/vault/mint/rules/oracle/random/gate; inspect current owner and pendingOwner",
-        "Prepare only for recorded pendingOwner; already owner with no pending transfer returns already-satisfied",
-        "No nomination/rebinding action; no new Agent ID restriction on governance; actual on-chain pendingOwner remains authoritative"
       ]
     },
     "spin": {

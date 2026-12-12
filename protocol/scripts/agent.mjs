@@ -100,18 +100,6 @@ export const OPERATIONS = {
   acceptOffer: definition(["offerId"], ["maxFeeUnits"]),
   cancelOffer: definition(["offerId"], ["marketAddress"]),
   transfer: definition(["tokenId", "to"], ["expectedRevision"]),
-  createRound: definition(["start", "end", "supply", "walletLimit", "weights"], ["packTier"]),
-  updateRound: definition([
-    "roundId",
-    "start",
-    "end",
-    "supply",
-    "walletLimit",
-    "weights",
-  ]),
-  setRoundPaused: definition(["roundId", "paused"]),
-  withdraw: definition(["asset", "to", "amountUnits"]),
-  acceptOwnership: definition(["module"]),
   spin: definition(["stakeUnits"], ["minBaseRewardUnits", "expectedConfigVersion", "expectedFeePolicyVersion", "maxKeeperFeeWei"]),
   spinBatch: definition(["stakeUnits", "count"], ["minBaseRewardUnits", "expectedConfigVersion", "expectedFeePolicyVersion", "maxKeeperFeeWei"]),
   claimNative: definition([], ["to"]),
@@ -760,25 +748,6 @@ export function validateInput(command, input) {
           "INPUT",
           `${k} length must match tokenIds`,
         );
-    if (["createRound", "updateRound"].includes(input.operation)) {
-      if (input.packTier !== undefined) must(Number(input.packTier) <= 2, "INPUT", "packTier must be 0, 1 or 2");
-      const w = input.weights.map(BigInt);
-      must(
-        w.length === 5 &&
-          w.every((v) => v >= 0n) &&
-          w.reduce((a, b) => a + b, 0n) === 10000n,
-        "INPUT",
-        "Five nonnegative weights totaling 10000 are required",
-      );
-      must(
-        BigInt(input.supply) > 0n &&
-          BigInt(input.walletLimit) >= 1n &&
-          BigInt(input.walletLimit) <= 20n &&
-          BigInt(input.end) > BigInt(input.start),
-        "INPUT",
-        "Invalid round supply, daily wallet limit or interval",
-      );
-    }
   }
   for (const k of [
     "challengeId",
@@ -3699,88 +3668,6 @@ export async function prepare(ctx, input) {
         "NFT recipient must be a nonzero address",
       );
       add("nft", "safeTransferFrom", [ctx.from, to, id]);
-      break;
-    }
-    case "createRound":
-    case "updateRound":
-    case "setRoundPaused": {
-      must(
-        same(await ctx.read("mint", "owner"), ctx.from),
-        "NOT_ADMIN",
-        "Only DailyMint owner may configure rounds",
-      );
-      if (op === "setRoundPaused")
-        add("mint", op, [Number(input.roundId), input.paused]);
-      else {
-        must(
-          BigInt(input.start) >= ctx.timestamp,
-          "ROUND_CONFIG",
-          "Round start is earlier than current block",
-        );
-        const args = [
-          BigInt(input.start),
-          BigInt(input.end),
-          Number(input.supply),
-          Number(input.walletLimit),
-          input.weights.map(Number),
-        ];
-        if (op === "updateRound") {
-          const r = await ctx.read("mint", "getRound", [Number(input.roundId)]);
-          must(
-            ctx.timestamp < BigInt(r.start) && BigInt(r.reserved) === 0n,
-            "ROUND_CONFIG",
-            "Started/reserved round cannot be updated",
-          );
-          args.unshift(Number(input.roundId));
-        }
-        if (op === "createRound") add("mint", "createRound", [...args, Number(input.packTier ?? 0)]);
-        else add("mint", op, args);
-      }
-      break;
-    }
-    case "withdraw": {
-      must(ctx.addresses.vault, "DEPLOYMENT", "Protocol vault is not configured");
-      must(input.asset === "bnb" || ctx.addresses[input.asset], "ASSET", `${input.asset} is not configured in this deployment`);
-      must(
-        same(await ctx.read("vault", "owner"), ctx.from),
-        "NOT_ADMIN",
-        "Only the protocol vault owner may withdraw protocol assets",
-      );
-      const to = address(input.to, "to"),
-        amount = BigInt(input.amountUnits);
-      must(
-        !same(to, zeroAddress) && !same(to, ctx.addresses.vault) &&
-          amount > 0n &&
-          amount <=
-            BigInt(
-              await ctx.read("vault", "balance", [
-                marketAsset(ctx, input.asset),
-              ]),
-            ),
-        "WITHDRAWAL",
-        "Withdrawal must be positive and within the vault's asset balance; user escrow is held separately",
-      );
-      details.withdrawal = money(ctx, input.asset, amount);
-      add("vault", "withdraw", [marketAsset(ctx, input.asset), to, amount]);
-      break;
-    }
-    case "acceptOwnership": {
-      must(ctx.addresses[input.module], "DEPLOYMENT", `Ownership module ${input.module} is not configured`);
-      const owner = await ctx.read(input.module, "owner"),
-        pendingOwner = await ctx.read(input.module, "pendingOwner");
-      details.ownership = {
-        module: input.module,
-        owner,
-        pendingOwner,
-        newOwner: ctx.from,
-      };
-      if (same(owner, ctx.from) && same(pendingOwner, zeroAddress)) break;
-      must(
-        !same(owner, zeroAddress) && same(pendingOwner, ctx.from),
-        "NOT_PENDING_OWNER",
-        "Only the recorded pendingOwner can accept this module; the helper cannot nominate or replace an admin",
-      );
-      add(input.module, "acceptOwnership", []);
       break;
     }
     default:

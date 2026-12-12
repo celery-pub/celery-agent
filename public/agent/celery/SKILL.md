@@ -20,6 +20,8 @@ Read the [manifest](https://celery-pub.github.io/celery-agent/public/agent/manif
 
 This skill installs instructions and the local `references/` documents; it does not install Node.js dependencies or connect a wallet. The public game is [app.celery.trade](https://app.celery.trade), with a [60-second product demo](https://app.celery.trade/media/celery/). Use a site only after the user approves that source.
 
+The current public CLI and MCP client support gameplay, planning and available arena operations; they do not prepare project-admin round changes, protocol-vault withdrawals or acceptance of contract ownership. Previously installed clients and immutable releases may still support those operations; updating this skill does not replace them. This does not remove contract administrators or change on-chain governance. Wallet review and explicit authorization are still required for each player transaction.
+
 For the runnable CLI / MCP client, use the public repository or the same-site download flow below. Run repository commands from the checkout root, not from the installed skill directory. The independent manifest, ABI and [BSC deployment snapshot](https://celery-pub.github.io/celery-agent/public/agent/deployments/bsc-mainnet.json) remain hosted outside the installed skill directory; verify the actual chain, code and bindings before spending. Start with read-only inspection. Installing the skill grants no transaction or wallet authority.
 
 Prices, quotas, odds, growth, fees and other operating terms can change. Read current on-chain values before each new action; the examples below describe initial defaults. Pending requests retain their submitted terms, while wallet previews can become stale before inclusion.

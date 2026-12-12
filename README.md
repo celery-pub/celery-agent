@@ -2,6 +2,8 @@
 
 This repository contains the public Celery Agent client, MCP server and player-facing skill documentation. The client reads chain state, simulates and prepares transactions; it does not accept private keys, sign or broadcast transactions. A user-controlled wallet must review and execute each action.
 
+The current public client supports gameplay, planning and available arena operations. Project-admin round configuration, protocol-vault withdrawals and acceptance of contract ownership are outside its preparation interface; previously installed clients and immutable releases may still support them. Contract administrators and on-chain governance remain in effect.
+
 Play Celery with an AI agent: inspect pixel cards, plan daily BNB draws, fuse eight-position sets for CEL, trade on-chain and check the optional Agent ID daily identity task.
 
 [Game](https://app.celery.trade) · [Agent guide](https://app.celery.trade/agent) · [60-second demo](https://app.celery.trade/media/celery/) · [Skill](public/agent/celery/SKILL.md)

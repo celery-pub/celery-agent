@@ -174,7 +174,7 @@
   ],
   "celeryAdmission": "Core gameplay accepts ordinary wallets. Task39 alone checks schema4 deployment.gate.isEligible(from); experimental arena retains its own gate.",
   "status": "Official flow reference only; this helper does not run/authenticate Binance or certify the production deployment or its block-based randomness",
-  "governance": "acceptOwnership prepares only for the recorded pendingOwner of coreUpgradeManager/nft/celery/treasury/vault/mint/rules/oracle/random/gate. Account-level Agent ID status does not add a new governance/exit gate.",
+  "governance": "The public player client does not prepare acceptance of contract ownership, round configuration or protocol-vault withdrawals. Account-level Agent ID status does not add a governance/exit gate; on-chain owner permissions remain in effect.",
   "checkedAt": "2026-11-24",
   "quickstart": "/agent/celery/references/quickstart.md",
   "interaction": "Agents call RPC and the Celery CLI/MCP, then invoke the official wallet separately for authorized execution; do not automate the game UI."

@@ -98,7 +98,7 @@
       "queue",
       "advise"
     ],
-    "operationCount": 49,
+    "operationCount": 44,
     "defaultBaseUrl": "http://127.0.0.1:5174",
     "readPrepareOnly": true,
     "acceptsPrivateKeys": false,
@@ -191,7 +191,7 @@
       "random",
       "gate"
     ],
-    "rule": "All binding completed first; only recorded pendingOwner accepts; CLI does not nominate owners or execute transactions"
+    "rule": "These modules have on-chain ownership. The public player client does not prepare acceptance of ownership, round configuration or protocol-vault withdrawals; contract governance and on-chain owner permissions remain in effect."
   },
   "verification": "receipt verified=true plus fresh inspect; hash alone is not success",
   "mechanicsVersion": 4,
