@@ -84,11 +84,16 @@ Then follow [authentication](https://github.com/binance/binance-skills-hub/blob/
 baw wallet status --json
 # Only if disconnected:
 baw auth signin --json
-# Use the actual qrCodeId returned by signin:
+# Open the returned urlForWeb and wait for the user to confirm in the Binance App.
+# Use the actual qrCodeId returned by signin; this waits for PAIRING_REQUIRED:
 baw auth verify --qrCodeId ACTUAL_QR_CODE_ID --json
+# After PAIRING_REQUIRED, use the code the user sees in the Binance App:
+baw auth verify --qrCodeId ACTUAL_QR_CODE_ID --code USER_SUPPLIED_CODE --json
+# After SUCCESS, confirm the CLI is connected:
+baw wallet status --json
 ```
 
-Run this official wallet flow on the user's own device. Show the returned pairing code only in the user's local agent session; use the official `urlForWeb` unchanged after verifying that it is a Binance-owned destination, and let the user confirm in the Binance App. Celery must not host its own Agentic Wallet QR login, ask users to enter pairing codes on the Celery website, or relay these authentication responses to its server. Keep verification running until it completes or times out, then require `wallet status` to report `CONNECTED`. An expired pairing needs a fresh sign-in. Never collect credentials in Celery, store a wallet session on the game server, or ask for a seed/private key.
+Run this official wallet flow on the user's own device. The CLI returns `urlForWeb` and `qrCodeId`, not a pairing code. If sign-in returns `ALREADY_CONNECTED`, skip pairing and recheck wallet status. Otherwise, after confirming that the returned URL is a Binance-owned destination, open and share it unchanged; let the user confirm in the Binance App. Keep the first `auth verify` running in the foreground until it returns `PAIRING_REQUIRED` or a terminal result; `PAIRING_REQUIRED` is not a completed sign-in. Only then ask for the six-character code shown in the Binance App and supply it to the second `auth verify`. Never guess, reuse, log or publish the code. Require `SUCCESS`, then check that `wallet status` reports `CONNECTED`. Follow the official authentication reference for incorrect codes, expired sign-ins and other errors. Celery must not host its own Agentic Wallet QR login, collect pairing codes on the Celery website, relay authentication responses to its server, store a wallet session on the game server, or ask for a seed/private key.
 
 Run these checks on the agent's own device:
 
