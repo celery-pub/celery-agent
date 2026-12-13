@@ -12,6 +12,8 @@ license: MIT
 
 **Wallet pairing is private.** Never request, receive, relay or log a Binance wallet pairing code. The wallet owner completes the official CLI pairing in their own private terminal on the trusted machine and OS account holding the wallet session; if they cannot, stop pairing until they can. See [quickstart](references/quickstart.md#wallet-setup-on-bsc).
 
+**Public Skill security report.** On 2026-12-12 at 11:00 UTC, [Snyk's report](https://skills.sh/celery-pub/celery-agent/celery/security/snyk) rated this Skill HIGH / fail with five findings. The report did not identify its scanned source commit, so whether it analyzed this revision is unknown. Check the current report before installing or playing; a Skill scan is not an audit of the deployed contracts.
+
 **Draw settlement:** The keeper normally settles automatically after the request, with no second player transaction. Two project-associated mainnet draws settled in about 3 and 4 seconds; see the [receipts](https://app.celery.trade/llms.txt). Timing depends on the network and service. If settlement cannot complete, the on-chain request cannot be cancelled, refunded or rerolled. A successful request transaction, target block or fork test does not itself prove settlement; review the full quote and wallet preview, then verify the result.
 
 For a wallet-free first look without installing the client, use the [plain HTTPS quote and Python JSON-RPC example](references/quickstart.md#no-install-json-rpc-inspection). Both are read-only and do not verify keeper service health.
