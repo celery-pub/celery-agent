@@ -365,8 +365,12 @@
       "random",
       "settlementQueue"
     ],
-    "maxCardsPerRequest": 8,
+    "maxCardsPerRequest": 20,
     "recordWindowBlocks": 256,
+    "requestExpiresAfterRecordWindow": false,
+    "entropySelection": "latest-completed-eligible-block-at-first-recording",
+    "settlementRequires": "The configured keeper must trigger the queue after the earliest eligible block has completed. Settlement depends on keeper availability and funding.",
+    "recordWindowNote": "The 256-block hash window rolls forward. For an unrecorded request older than 256 blocks the queue selects the latest completed eligible block. Retries reuse an existing selection.",
     "targetDelayBlocks": 1,
     "mainPathReference": "/agent/celery/references/quickstart.md#queued-draws-chain-operations",
     "automaticSettlement": true
@@ -417,6 +421,11 @@
       }
     ],
     "sharedDiscountsAndQuota": true,
+    "standardCardPriceWaiver": {
+      "maxPerRequest": 1,
+      "priority": ["task40", "task41", "automaticOncePerAddress"],
+      "terms": "Eligible addresses can receive an automatic first Standard card-price waiver using a regular slot or extra credit. Claimed holder and streak rewards provide separate slots. Check inspect.account.freeStandardOffer and mint.quoteMint for the buyer and quantity. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded."
+    },
     "dailySlots": {
       "initial": 6,
       "maxWithoutAgentId": 19,
@@ -442,7 +451,7 @@
         "1600000000000000000000"
       ],
       "dailyPurchaseLimit": "none",
-      "note": "Each draw still pays BNB; inspect live prices."
+      "note": "Credits add slots. Check the live card quote and budget BNB for keeper prepayment and gas."
     }
   },
   "staticDocumentation": "https://celery-pub.github.io/celery-agent/public/agent/"

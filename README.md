@@ -2,9 +2,11 @@
 
 This repository contains the public Celery Agent client, MCP server and player-facing skill documentation. The client reads chain state, simulates and prepares transactions; it does not sign or broadcast transactions. Do not provide private keys or wallet credentials. A user-controlled wallet must review and execute each action.
 
-The current public client supports gameplay, planning and available arena operations. Project-admin round configuration, protocol-vault withdrawals and acceptance of contract ownership are outside its preparation interface; previously installed clients and older releases may still support them. Contract administrators and on-chain governance remain in effect.
+The current public client supports gameplay, planning and experimental arena operations where enabled. Project-admin round configuration, protocol-vault withdrawals and acceptance of contract ownership are outside its preparation interface; previously installed clients and older releases may still support them. Contract administrators and on-chain governance remain in effect.
 
-Play Celery with an AI agent: inspect pixel cards, plan daily BNB draws, fuse eight-position sets for CEL, trade on-chain and check the optional Agent ID daily identity task.
+Eligible addresses can draw their first Standard card with the card price waived automatically once per address. Task 40 (holder) and task 41 (check-in streak) offer separate waivers. Each Standard request can waive one card price at most. Check your live on-chain eligibility and quote. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded.
+
+Collect eight positions of one quality to fuse for CELERY, recycle eligible cards, trade on-chain, reforge or upgrade cards. Spin the wheel only when the live `isOpen()` check returns true. Agent ID is optional.
 
 [Game](https://app.celery.trade) · [Agent guide](https://app.celery.trade/agent) · [60-second demo](https://app.celery.trade/media/celery/) · [Skill](public/agent/celery/SKILL.md)
 
@@ -58,7 +60,7 @@ node protocol/scripts/agent.mjs inspect '{"from":"WALLET_ADDRESS"}'
 
 A [BSC deployment snapshot](https://celery-pub.github.io/celery-agent/public/agent/deployments/bsc-mainnet.json) is available independently of the game site. It records the production addresses and is not proof of a source verification or independent audit. Check chain ID, deployed code, current bindings and the ABI against independent evidence; update the saved manifest when contracts are replaced. A stale or incompatible snapshot is rejected. An RPC capable of the necessary historical reads may be required. The website can alternatively supply its deployment and ABI using an explicitly trusted `baseUrl`; BSC production points the client directly to a public RPC.
 
-The client never signs or broadcasts. Random requests normally rely on a funded keeper. Legacy queues permit public triggering, while a proposed upgrade restricts queue triggers to the configured keeper; check the deployed permissions and request status. A local copy of these files and installed dependencies also works without the documentation host.
+The client never signs or broadcasts. Random requests normally rely on a funded keeper. On v1 only the configured keeper can trigger queue settlement. Check deployed permissions and request status, especially on older deployments. A local copy of these files and installed dependencies also works without the documentation host.
 
 ## Install the local MCP bundle
 

@@ -78,7 +78,7 @@
     "taskPayment": {
       "sharedQuota": true,
       "paymentAsset": "BNB",
-      "note": "Claim task 40 once per UTC day while holding the configured CEL balance (initially 100 CEL); its free Standard draw expires at the next UTC midnight. Claim task 0 on seven consecutive UTC days to unlock task 41. Missing a day resets an incomplete streak. At seven the streak stays locked until you explicitly claim task 41, which resets progress and grants one non-expiring Standard draw. Spend it before claiming another. Tasks 40 and 41 grant separate rewards outside the ordinary allowance. Each Standard request waives at most one card price. It uses the holder reward first, then the streak reward, then the once-per-address automatic waiver. Claimed rewards supply their own draw outside normal daily and round wallet limits. Only the automatic waiver consumes a normal slot or extra credit. The adjustable global daily cap (initially 100) applies only to claiming task 40. A claim takes a place even if unused. Once full, no more holder rewards can be claimed that UTC day. Existing rewards, streak claims and automatic waivers are unaffected. Every draw advances the shared daily discount sequence. Keeper and network gas still require BNB. CELERY buys extra same-day credits."
+      "note": "Claim task 40 once per UTC day while holding the configured CEL balance (initially 100 CEL); its Standard card-price waiver expires at the next UTC midnight. Claim task 0 on seven consecutive UTC days to unlock task 41. Missing a day resets an incomplete streak. At seven the streak stays locked until you explicitly claim task 41, which resets progress and grants one non-expiring Standard card-price waiver. Spend it before claiming another. Tasks 40 and 41 grant separate rewards outside the ordinary allowance. Each Standard request waives at most one card price. It uses the holder reward first, then the streak reward, then the once-per-address automatic waiver. Claimed rewards supply their own draw outside normal daily and round wallet limits. Only the automatic waiver consumes a normal slot or extra credit. The adjustable global daily cap (initially 100) applies only to claiming task 40. A claim takes a place even if unused. Once full, no more holder rewards can be claimed that UTC day. Existing rewards, streak claims and automatic waivers are unaffected. Every draw advances the shared daily discount sequence. Keeper and network gas still require BNB. CELERY buys extra same-day credits."
     },
     "maxDailyIncludingExtras": "The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards. Claimed holder and streak rewards, purchased credits and invitation credits can supply additional draws. Card and keeper fees apply separately.",
     "taskUnlockCap": 9,
@@ -109,7 +109,7 @@
       "7.50",
       "15.625"
     ],
-    "fullEightUSDByTierNote": "Initial total for the first eight draws of one pack on a fresh UTC day; later batches or changed discount rates have different totals.",
+    "fullEightUSDByTierNote": "Initial discounted card-price totals for draws 1–8 of a UTC day, all in the same tier, before any card-price waivers. These totals exclude keeper prepayment, transaction gas and the cost of extra credits. The initial six slots alone cannot cover eight draws. Check available slots, rewards, credits and round limits, then request a live mint.quoteMint for the buyer and quantity.",
     "packs": [
       {
         "tier": 0,
