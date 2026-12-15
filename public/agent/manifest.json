@@ -3,13 +3,14 @@
   "product": "Celery",
   "independentProject": true,
   "binanceEndorsement": false,
-  "configurationStatus": "BSC deployment recorded; live settings may change and addresses and source require independent verification",
+  "configurationStatus": "reference configuration; verify the live deployment and current on-chain values",
   "skill": "/agent/celery/SKILL.md",
   "deployment": "/deployment.json",
   "requiredDeploymentSchema": 4,
   "contracts": [
     "celery",
     "rules",
+    "rulesState",
     "nft",
     "renderer",
     "treasury",
@@ -26,17 +27,14 @@
     "settlementQueue"
   ],
   "optionalContracts": [
-    "rulesState",
-    "rulesEngine",
+    "celMarket",
     "wheel",
     "wheelStatistics",
-    "oracle",
     "attributes",
     "controllerManager",
     "coreUpgradeManager",
     "tasks",
     "vault",
-    "celMarket",
     "arena",
     "arenaRandom",
     "arenaVrf",
@@ -51,7 +49,6 @@
     "coreUpgradeManager",
     "rules",
     "rulesState",
-    "rulesEngine",
     "nft",
     "controllerManager",
     "controllerGuard",
@@ -72,7 +69,6 @@
     "celMarket",
     "wheel",
     "wheelStatistics",
-    "oracle",
     "random",
     "arenaRandom",
     "settlementQueue",
@@ -98,7 +94,7 @@
       "queue",
       "advise"
     ],
-    "operationCount": 44,
+    "operationCount": 40,
     "defaultBaseUrl": "http://127.0.0.1:5174",
     "readPrepareOnly": true,
     "acceptsPrivateKeys": false,
@@ -170,11 +166,11 @@
     "mcp": "/agent/celery/references/mcp.md",
     "quickstart": "/agent/celery/references/quickstart.md"
   },
-  "randomness": "queued-block commits each request to a fixed future block. A funded keeper or any user can trigger settlement for the original player; wheel jobs are FIFO and other jobs may settle independently; direct finishes, refunds and rerolls are unavailable. Validators can influence the hash; a blocked wheel head, keeper or historical RPC outage can delay settlement. The experimental arena uses a separate randomness source.",
+  "randomness": "queued-block sets an earliest future block. Only the funded keeper triggers settlement for the original player; the queue records the latest completed eligible block. Wheel jobs are FIFO and other jobs may settle independently; direct finishes, refunds and rerolls are unavailable. Keeper timing and validators can influence the hash; a blocked wheel head or keeper outage can delay settlement. The experimental arena uses a separate randomness source.",
   "transport": {
     "relativeRPC": "Site mode uses deployment.rpcUrl; BSC production points directly to a public RPC. Relative URLs are resolved against the baseUrl origin for local simulation.",
     "snapshot": "read/simulate at fixed block; preserve reprepareInput across prerequisites",
-    "money": "decimal strings in selected asset raw units; BNB draws, NFT market purchases or offers and CELERY market purchases carry native value in wei",
+    "money": "decimal strings in selected asset raw units; BNB draws, NFT market purchases and CELERY market purchases carry native value in wei",
     "directRPC": "Set CELERY_AGENT_DEPLOYMENT_FILE, CELERY_AGENT_ABI_FILE and CELERY_AGENT_RPC_URL; omit baseUrl and CELERY_BASE_URL. A reviewed deployment snapshot, compatible ABI and an independent RPC replace the game site; validate live bindings and refresh the snapshot after changes."
   },
   "networks": {
@@ -182,22 +178,12 @@
     "31337": "Explicit localSimulation, private endpoints, test registry/signers and local queue keeper; no real Binance service."
   },
   "governance": {
-    "acceptOwnershipTargets": [
-      "nft",
-      "celery",
-      "treasury",
-      "vault",
-      "mint",
-      "rules",
-      "oracle",
-      "random",
-      "gate"
-    ],
-    "rule": "These modules have on-chain ownership. The public player client does not prepare acceptance of ownership, round configuration or protocol-vault withdrawals; contract governance and on-chain owner permissions remain in effect."
+    "acceptOwnershipTargets": ["coreUpgradeManager"],
+    "rule": "The Core owner manages the modules, including the BNB/USD feed on DailyMint. Only CoreUpgradeManager accepts an ownership handoff. The public player client excludes administrative operations."
   },
   "verification": "receipt verified=true plus fresh inspect; hash alone is not success",
   "mechanicsVersion": 4,
-  "configurationVersion": "balance-candidate-0.7",
+  "configurationVersion": "balance-candidate-0.8",
   "upgrade": {
     "class": "Upgrade",
     "inputCount": 3,
@@ -209,7 +195,7 @@
     ],
     "fees": "feeByQuality(0..3), configured through upgradePolicy.feeByQualityRaw",
     "feeHashScope": "upgradeFeesHash hashes only abi.encode(uint256[4] actualFees); it is not a hash of all mechanics",
-    "qualityOutcomes": "qualityOutcomes(sourceQuality): 9950 bps +1, 50 bps +2; capped at Diamond; Platinum is 10000 bps Diamond",
+    "qualityOutcomes": "For Bronze through Gold, the +2 chance is upgrade.DOUBLE_UPGRADE_BPS() and +1 takes the remaining basis points. Platinum always advances one step to Diamond. Check quoteUpgrade.bonusBps before signing.",
     "targetQuality": "quote / request event: guaranteed minimum; ready / completed request: actual random quality",
     "qualitySeedDomain": 28
   },
@@ -295,15 +281,17 @@
     "seasonFiles": "/api/arena/seasons/{seasonId}/tiers/{tier}"
   },
   "recycle": {
-    "baseBps": 8000,
-    "lateBps": 5000,
+    "baseBps": 7000,
+    "middleBps": 5000,
+    "lateBps": 3000,
+    "middleWindowSeconds": 3000,
     "windowSeconds": 3600,
-    "startsAt": "DailyMint.resultReadyAt",
+    "startsAt": "GameNFT.DrawWindowOpened.readyAt",
     "earlyWindowDirectDrawsOnly": true,
-    "tradeLockedDuringWindow": true,
+    "tradeLockedDuringWindow": false,
     "upgradeOutputsEligible": true,
     "upgradeOutputsEarlyWindow": false,
-    "scope": "Any unlocked live card may be recycled by its current owner, including an acquired card. Cards without a draw window use the later rate immediately; read previewRecycle for current rates.",
+    "scope": "The current owner may recycle any unlocked live card. The middle tier covers the last middleWindowSeconds before recycleUntil. Cards with no remaining window use the late rate. Read recyclePolicy for live terms and previewRecycle for the exact output.",
     "bonuses": false
   },
   "agentWorkflow": {
@@ -340,7 +328,7 @@
         "inspect-status-3-and-update-remaining-budget"
       ],
       "autoRepeat": false,
-      "randomnessMode": "queued-block: fixed future block, keeper triggers automatic settlement; no refund"
+      "randomnessMode": "queued-block: latest completed eligible block at keeper-triggered settlement; no refund"
     },
     "nftBranches": [
       "keep",
@@ -417,7 +405,7 @@
         "tier": 2,
         "name": "Premium",
         "regularUsdRaw": "2500000000000000000",
-        "initialHoldThresholdCeleryRaw": "10000000000000000000000",
+        "initialHoldThresholdCeleryRaw": "3000000000000000000000",
         "qualityWeights": [
           0,
           2000,
@@ -429,6 +417,14 @@
       }
     ],
     "sharedDiscountsAndQuota": true,
+    "dailySlots": {
+      "initial": 6,
+      "maxWithoutAgentId": 19,
+      "maxWithAgentId": 20,
+      "oneSlotTaskIds": [0, 1, 2, 7, 8, 39],
+      "twoSlotTaskIds": [3, 4, 5, 6],
+      "collectionTask": "Task 5 tracks distinct positions of one quality from settled draws on their UTC request day. Read tasks.collectionProgress and rules.taskThresholds for progress and target."
+    },
     "reference": "/agent/celery/references/economy.json",
     "payment": "BNB",
     "purchasedCredits": {

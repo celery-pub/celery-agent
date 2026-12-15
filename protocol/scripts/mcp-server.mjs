@@ -2,8 +2,8 @@
 // Celery MCP server (stdio, JSON-RPC 2.0, newline-delimited, dependency-free).
 //
 // Exposes the Celery agent client (agent.mjs, the sibling file) as MCP tools. Same safety model as the CLI:
-// read, solve work, simulate, prepare, verify receipts, plan, queue and advise. It NEVER signs or broadcasts.
-// Do not provide wallet credentials. Every tool call spawns `node <this directory>/agent.mjs COMMAND 'JSON'` with an argv array (no shell).
+// read, simulate, prepare, verify receipts, plan, queue and advise. It NEVER signs, broadcasts or accepts private
+// keys/mnemonics. Every tool call spawns `node <this directory>/agent.mjs COMMAND 'JSON'` with an argv array (no shell).
 // stdout carries ONLY protocol messages; diagnostics go to stderr.
 import { execFile } from "node:child_process";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -90,7 +90,7 @@ const TOOLS = [
     name: "celery_inspect",
     command: "inspect",
     description:
-      "Snapshot of a Celery deployment at a fixed block: daily masks/remaining, tasks, CEL allowance to Celery Gateway, NFTs of an account, requests, offers, Treasury balances, claimableNative and wheel state." +
+      "Snapshot of a Celery deployment at a fixed block: daily masks/remaining, task rewards in drawSlots, collection progress for task 5, CEL allowance to Celery Gateway, NFTs of an account, requests, fixed-price NFT and CEL orders, Treasury balances, claimableNative and wheel state." +
       DISCLAIMER,
     inputSchema: obj({
       baseUrl: BASE_URL,
@@ -105,8 +105,11 @@ const TOOLS = [
       tierUpgradeRequestIds: ids("Tier-upgrade request ids (same Upgrade module, separate getter)"),
       fusionRequestIds: ids("Fusion request ids"),
       wheelRequestIds: ids("Wheel spin request ids"),
-      offerIds: ids("Market offer ids"),
-      marketAddress: { ...ADDRESS, description: "Current or deployment-listed historical market for offerIds" },
+      includeCelMarket: { type: "boolean", description: "Read fixed-price CEL sell orders and the connected seller's orders" },
+      celMarketAddress: { ...ADDRESS, description: "Current or deployment-listed previous market for CEL sell orders" },
+      celMarketCursor: UINT,
+      celMarketSellerCursor: UINT,
+      celMarketLimit: UINT,
       cursor: UINT,
       limit: UINT,
       includeAttributes: { type: "boolean", description: "Read extra NFT attributes; requires 1–20 explicit tokenIds" },
@@ -117,7 +120,7 @@ const TOOLS = [
     name: "celery_work",
     command: "work",
     description:
-      "Solve the proof-of-work challenge for a draw (requestMint). Returns prepareFields that can be passed to celery_prepare." +
+      "Read a draw quote and bindings, including the extra-credit maximum, for celery_prepare. No proof of work is required." +
       DISCLAIMER,
     inputSchema: obj(
       {
@@ -125,9 +128,6 @@ const TOOLS = [
         from: ADDRESS,
         roundId: UINT,
         quantity: UINT,
-        startNonce: UINT,
-        maxIterations: UINT,
-        mode: UINT,
       },
       ["from", "roundId", "quantity"],
     ),
@@ -136,7 +136,7 @@ const TOOLS = [
     name: "celery_prepare",
     command: "prepare",
     description:
-      "Prepare and simulate ONE operation (draw, claim tasks, fusion, upgrade, reforge, market, spin, claimNative, ...). claimTasks requires an explicit taskIds list and pins the UTC day; it never adds self-attested tasks. New Gateway approvals cover the prepared payment; existing sufficient allowances, including unlimited ones, are reused until spent or revoked. Queued draws and games normally settle through a keeper. A requestMint step includes drawPreview with costs; simulation does not prove settlement readiness. Returns steps with unsigned transaction data, fees, simulation result and reprepareInput; it NEVER sends anything. Required `input` fields depend on `operation`: call celery_operations (or read the operations resource) to see them. Only the first dependency-free simulated step is actionable; after the authorized wallet executes it and its receipt is verified, call again with reprepareInput." +
+      "Prepare and simulate ONE operation (draw, claim tasks, fusion, upgrade, reforge, market, spin, claimNative, ...). claimTask and claimTasks pin the UTC day. claimTasks requires 1–42 unique uint32 IDs from inspect.account.tasks; it never adds self-attested tasks. Eligible task 5 can join a batch. It grants two slots for distinct positions of one quality drawn on the same UTC request day. Only task 40 consumes a global daily holder place at claim time, even if unused. The task 41 streak and once-per-address automatic waiver are uncapped. listBatch accepts 1–20 increasing tokenIds and expiry. For list and listBatch, omitted CELERY prices use base value without affixes. BNB requires explicit priceUnits or pricesUnits in wei. Review every price and seller fee cap. New Gateway approvals cover the prepared payment; existing sufficient allowances, including unlimited ones, are reused until spent or revoked. Queued draws and games normally settle through a keeper. A requestMint step includes drawPreview with costs; simulation does not prove settlement readiness. Returns steps with unsigned transaction data, fees, simulation result and reprepareInput; it NEVER sends anything. Required `input` fields depend on `operation`: call celery_operations (or read the operations resource) to see them. Only the first dependency-free simulated step is actionable; after the authorized wallet executes it and its receipt is verified, call again with reprepareInput." +
       DISCLAIMER,
     inputSchema: obj(
       {

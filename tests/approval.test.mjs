@@ -27,6 +27,7 @@ function fixture() {
     read: async (key, fn) => {
       if (key === "celery" && fn === "allowance") return state.allowance;
       if (key === "celery" && fn === "balanceOf") return 10n ** 21n;
+      if (["mint", "gateway"].includes(key) && fn === "paused") return false;
       if (key === "mint" && fn === "currentDay") return 1n;
       if (key === "tasks" && fn === "quoteDrawCredits") return state.quote;
       if (key === "tasks" && fn === "drawCredits") return [0n, 0n];
