@@ -13,7 +13,7 @@
     "STALE_WORK": "Requote for the current chain/wallet/round/quantity/day/version/workNonce",
     "DRAW_CREDITS_EXCEEDED": "The fresh quote needs more extra credits than the authorized maxDrawCredits. Inspect and obtain a new decision before changing the cap.",
     "TASK_CLAIMED": "Already claimed this task today; next UTC day needs fresh tasks",
-    "MINT_QUOTA": "Inspect the shared daily task and purchased/invitation balances, the holder and streak reward balances, and the selected round's wallet and supply limits. The contract quote is authoritative; at most one claimed holder or streak reward per Standard request bypasses normal slots and the round wallet limit. The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards.",
+    "MINT_QUOTA": "Inspect the daily task slots, purchased credits, holder, streak and invitation reward balances, and the selected round's wallet and supply limits. The contract quote is authoritative; at most one claimed holder, streak or invitation reward per Standard request bypasses normal slots and the round wallet limit. The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards.",
     "FEE_EXCEEDED": "The current fee exceeds maxFeeUnits, or the supplied native value is below the BNB quote. Reinspect and obtain approval before changing the payment or cap.",
     "ROUND_UNAVAILABLE": "Respect the round pause and time window; already submitted queued draws settle separately and cannot be refunded.",
     "MINT_PAUSED": "New draws and draw-credit purchases are paused; inspect again before retrying.",

@@ -423,8 +423,8 @@
     "sharedDiscountsAndQuota": true,
     "standardCardPriceWaiver": {
       "maxPerRequest": 1,
-      "priority": ["task40", "task41", "automaticOncePerAddress"],
-      "terms": "Eligible addresses can receive an automatic first Standard card-price waiver using a regular slot or extra credit. Claimed holder and streak rewards provide separate slots. Check inspect.account.freeStandardOffer and mint.quoteMint for the buyer and quantity. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded."
+      "priority": ["task40", "task41", "invite", "automaticOncePerAddress"],
+      "terms": "Eligible addresses can receive an automatic first Standard card-price waiver using a regular slot or extra credit. Claimed holder, streak and invitation rewards provide separate slots. Check inspect.account.freeStandardOffer and mint.quoteMint for the buyer and quantity. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded."
     },
     "dailySlots": {
       "initial": 6,

@@ -322,18 +322,23 @@ async function streakStatus(ctx) {
   };
 }
 export async function freeStandardOffer(ctx, checkIn) {
-  const offer = await ctx.read("tasks", "freeStandardStatus", [ctx.from]).catch(() => null);
+  const [offer, inviteFreeCredits] = await Promise.all([
+    ctx.read("tasks", "freeStandardStatus", [ctx.from]).catch(() => null),
+    ctx.read("tasks", "inviteFreeCredits", [ctx.from]).catch(() => null),
+  ]);
   if (!offer) return null;
   const [day, used, limit, eligible, holderClaimed, automaticUsed, holderCredits] = offer;
   const streakCredits = checkIn?.rewardCredits;
   return {
-    day, used: Number(used), limit: Number(limit), eligible, holderClaimed, automaticUsed, holderCredits, streakCredits,
+    day, used: Number(used), limit: Number(limit), eligible, holderClaimed, automaticUsed, holderCredits, streakCredits, inviteFreeCredits,
     holderClaimsRemaining: Math.max(0, Number(limit) - Number(used)),
-    nextSource: !eligible ? "none" : holderCredits > 0n ? "holder" : streakCredits == null ? null : streakCredits > 0n ? "streak" : "automatic",
-    note: "Used and limit count only global task 40 claims today, even if unused. At most one Standard card price is waived per request: task 40 (expires at UTC midnight), then task 41 (no expiry), then the once-per-address automatic waiver. Only the automatic waiver uses a normal slot or credit. The holder claim cap never blocks an existing reward or the automatic waiver. Keeper fee and gas still apply.",
+    nextSource: !eligible ? "none" : holderCredits > 0n ? "holder"
+      : streakCredits == null ? null : streakCredits > 0n ? "streak"
+      : inviteFreeCredits == null ? null : inviteFreeCredits > 0n ? "invite" : "automatic",
+    note: "Used and limit count only global task 40 claims today, even if unused. One Standard card per request can be free. Priority is task 40 (expires at UTC midnight), task 41 (no expiry), invitation (no expiry), then the once-per-address automatic waiver. Only the automatic waiver uses a normal slot or credit. The holder claim cap never blocks an existing reward or the automatic waiver. Keeper fee and gas still apply.",
   };
 }
-const mayHaveReward = (offer) => offer?.nextSource == null || ["holder", "streak"].includes(offer.nextSource);
+const mayHaveReward = (offer) => offer?.nextSource == null || ["holder", "streak", "invite"].includes(offer.nextSource);
 const DRAW_TASKS = {
   40: { name: "CEL holder reward", reward: "One free Standard draw valid until the next UTC midnight",
     verification: "The wallet must meet the CEL threshold and the global daily holder cap must have room. Claiming consumes one place, even if the draw goes unused." },
@@ -1116,7 +1121,8 @@ export async function loadContext(input) {
     ["invites", "drawsAtBinding", 1], ["invites", "isQualified", 1],
     ["invites", "qualifiedInvites", 1], ["invites", "pendingCredits", 1], ["invites", "claimedCredits", 1],
     ["invites", "groupSize", 0], ["invites", "creditsPerGroup", 0], ["invites", "groupProgress", 1],
-    ["invites", "claimAllCredits", 0], ["invites", "syncInvitee", 1], ["mint", "completedDraws", 1],
+    ["invites", "claimAllCredits", 0], ["invites", "syncInvitee", 1], ["mint", "lastPaidDraw", 1],
+    ["tasks", "inviteFreeCredits", 1],
     ["fusion", "totalBaseOutput", 0],
     ["market", "feeSchedule", 0],
     ["market", "feeScheduleVersion", 0],
@@ -2081,7 +2087,7 @@ export async function inspect(ctx, input) {
   ]);
   result.referral = { groupSize, creditsPerGroup,
     codeScheme: "keccak256(abi.encode(chainId, invites, account)); usable only after registration",
-    note: "A bound invitee counts once after a completed draw. Unclaimed credits accumulate; claim all to receive day-bound credits that still require BNB." };
+    note: "Each invitee counts once after a draw settles with at least one paid card after binding. Mixed draws qualify. Keeper fees alone never qualify. The default reward is one free Standard draw per invitee." };
   if (ctx.from) {
     const [
       eligible,
@@ -2124,7 +2130,7 @@ export async function inspect(ctx, input) {
       allowance,
       remaining: shared.remaining,
       extraDrawCredits: { bought: drawCredits[0], remaining: drawCredits[1], consumed: creditsConsumed, expiresAt: (BigInt(day) + 1n) * 86400n,
-        note: "Remaining credits combine CELERY purchases and claimed invitation rewards; bought counts purchases only. The consumed counter advances the shared discount sequence and includes holder and streak draws." },
+        note: "Purchased credits expire at UTC midnight and still require payment for cards. The consumed counter advances the shared discount sequence and includes holder, streak and invitation draws." },
       tasks: accountTasks,
       extra,
       extraAllowance,
@@ -2172,9 +2178,10 @@ export async function inspect(ctx, input) {
     result.account.referral = { code, registeredCode, registered: !same(registeredCode, zeroHash),
       shareableCode: same(registeredCode, zeroHash) ? null : registeredCode, inviter,
       qualifiedInvitees: qualified, pendingDrawCredits: pending, claimedDrawCredits: claimed,
+      inviteFreeCredits: result.account.freeStandardOffer?.inviteFreeCredits ?? null,
       progress: progress[0], target: progress[1], creditsPerGroup: progress[2],
       bindingTerms: { groupSize: boundTerms[0], creditsPerGroup: boundTerms[1] },
-      note: "Claim all accrued credits when ready; credited draws expire at UTC midnight and require BNB. A new group uses the first qualifying invitee's saved binding terms." };
+      note: "Pending and claimed rewards never expire. claimedDrawCredits is cumulative. inviteFreeCredits is the spendable balance. A new group uses the first qualifying invitee's saved binding terms." };
   }
   if (input.roundId !== undefined) {
     result.round = {
@@ -3180,21 +3187,23 @@ export async function prepare(ctx, input) {
       break;
     }
     case "claimInviteCredits": {
-      const pending = BigInt(await ctx.read("invites", "pendingCredits", [ctx.from]));
+      const [pending, inviteFreeCredits] = await Promise.all([
+        ctx.read("invites", "pendingCredits", [ctx.from]), ctx.read("tasks", "inviteFreeCredits", [ctx.from]),
+      ]);
       must(pending > 0n, "NOTHING_TO_CLAIM", "No invitation credits are ready to claim");
-      details.invitation = { pending, expiresAt: (BigInt(await ctx.read("mint", "currentDay")) + 1n) * 86400n,
-        note: "Claims all accumulated credits for the current UTC day. Drawing still costs BNB." };
+      details.invitation = { pending, inviteFreeCredits, expiresAt: null,
+        note: "Claims all pending free Standard draws. Rewards never expire. One card per request is free and keeper fees and gas still apply." };
       add("invites", "claimAllCredits", []);
       break;
     }
     case "syncInvitee": {
-      const [inviter, qualified, baseline, completed] = await Promise.all([
+      const [inviter, qualified, baseline, lastPaidDraw] = await Promise.all([
         ctx.read("invites", "inviterOf", [input.player]), ctx.read("invites", "isQualified", [input.player]),
-        ctx.read("invites", "drawsAtBinding", [input.player]), ctx.read("mint", "completedDraws", [input.player]),
+        ctx.read("invites", "drawsAtBinding", [input.player]), ctx.read("mint", "lastPaidDraw", [input.player]),
       ]);
-      must(!same(inviter, zeroAddress) && !qualified && BigInt(completed) > BigInt(baseline),
-        "INVITE_INELIGIBLE", "This invitee has no unrecorded qualifying draw");
-      details.invitation = { player: input.player, inviter, baseline, completed };
+      must(!same(inviter, zeroAddress) && !qualified && BigInt(lastPaidDraw) > BigInt(baseline),
+        "INVITE_INELIGIBLE", "This invitee needs an unrecorded draw settled after binding with at least one paid card");
+      details.invitation = { player: input.player, inviter, baseline, lastPaidDraw };
       add("invites", "syncInvitee", [input.player]);
       break;
     }
@@ -3277,7 +3286,7 @@ export async function prepare(ctx, input) {
       details.drawCredits = { day, quantity, bought, remaining, fee: money(ctx, "celery", fee),
         feePolicy: { version, burnBps, wheelBps, burned: money(ctx, "celery", burn),
           wheel: money(ctx, "celery", wheel), treasury: money(ctx, "celery", fee - burn - wheel) },
-        note: "All remaining credits include purchases and claimed invitation rewards. Bought counts purchases only. Credits expire at the next 00:00 UTC; card prices and keeper fees are separate and batches are at most twenty." };
+        note: "Purchased credits expire at the next 00:00 UTC. Card prices and keeper fees are separate. Batches are at most twenty." };
       await gatewayApproval(fee);
       add("mint", "buyDrawCredits", [quantity, BigInt(day), maximum]);
       break;
@@ -3338,7 +3347,7 @@ export async function prepare(ctx, input) {
       must(BigInt(q.paidCredits) <= maxDrawCredits, "DRAW_CREDITS_EXCEEDED", "The draw needs more extra credits than authorized; inspect and decide again");
       reprepareInput.maxDrawCredits = String(maxDrawCredits);
       details.drawCredits = { required: Number(q.paidCredits), maximumAuthorized: String(maxDrawCredits),
-        note: "Only claimed holder or streak rewards add one draw to a Standard request. Other draws use ordinary slots before purchased or invitation credits. Every card advances the daily discount sequence. Extra credits are consumed only up to the authorized maximum." };
+        note: "A claimed holder, streak or invitation reward adds one free Standard draw per request. Other cards use ordinary slots before purchased credits. Every card advances the daily discount sequence. Extra credits are consumed only up to the authorized maximum." };
       // Card prices are paid in native BNB (msg.value). The contract re-quotes at execution, rejects if the
       // price moved above maxFeeWei, and refunds any value above the final quote in the same transaction.
       const bnb = BigInt(q.fee);
@@ -6149,7 +6158,7 @@ async function pickRound(ctx, day, wanted, preferStandard) {
 }
 export async function planDrawQuote(ctx, round, dailyLeft, extraCredits, offer, nativeBudget) {
   const ordinary = Math.min(round.walletLeft, dailyLeft) + Number(extraCredits);
-  // Both rewards can be held, but only one adds quota per Standard request.
+  // Only one claimed reward adds quota per Standard request.
   const unknown = round.packTier === 0 && offer?.nextSource == null;
   const rewards = round.packTier === 0 && mayHaveReward(offer) ? 1 : 0;
   for (let q = Math.min(ordinary + rewards, round.supplyLeft, 20); q > 0; q--) {
@@ -6654,7 +6663,7 @@ export const HELP = {
     "Money inputs are raw decimal strings for the selected asset; timestamps are Unix seconds; native value is a raw wei string copied from the prepared transaction (nonzero for BNB draws and CELERY market purchases)",
     "Preserve reprepareInput after every cancellation or approval prerequisite",
     "Production chain56: use a user-controlled wallet and confirm transactions. Binance Agentic Wallet uses official baw preflight and real preview->execute; local31337 uses separate test signers only",
-    "Draws pay oracle-priced BNB. Extra credits can be bought in CELERY or claimed from invitations; both expire at the next UTC midnight. Bought counts purchases only. Freeze day/version/nonce and fee caps; updated Mint contracts require no proof of work. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
+    "Draws pay oracle-priced BNB. Extra credits bought in CELERY expire at the next UTC midnight and still require card fees. Freeze day/version/nonce and fee caps; updated Mint contracts require no proof of work. Queued draws settle automatically; no refund; excess BNB is returned in the request transaction.",
     "Every queued gameplay request prepays a BNB keeper fee based on the request's effective gas price. By default prepare reserves three times the current RPC quote, without guaranteeing that a larger price increase will succeed. Unused value is returned immediately; request gas is separate. Reprepare keeps maxKeeperFeeWei, which is a preparation reserve rather than a separate on-chain fee cap.",
     "Tasks granting one draw slot are 0 check-in, 1 base draw settled on its UTC request day, 2 hold 5 NFTs, 7 list 3 distinct NFTs, 8 settle 5 wheel spins and 39 verify Agent ID. Tasks granting two are 3 fusion, 4 settle 2 reforges, 5 draw 4 distinct positions of one quality and 6 upgrade. Read the current taskThresholds in inspect. Each spin in a batch counts.",
     "Task 5 tracks settled draws by UTC request day. Each quality has its own position set. Recycling or transferring a card preserves progress. Market purchases never count. Include eligible task 5 in claimTasks.",
@@ -6665,8 +6674,8 @@ export const HELP = {
     "Upgrade consumes three distinct owned unlocked NFTs of identical quality and position. Pin revisions and max fee. queued-block locks them and settles automatically after the earliest future block; no refund. Read the current quality odds; output T is capped at5.",
     "Tier upgrade locks the main and two matching materials and the fee. queued-block settles automatically with no refund. Success raises T and battle stats; failure keeps main. Both outcomes consume materials and fee. Pin revisions and fee.",
     "Draw T odds are published by rules.initialSetWeights(packTier) and can change for new requests; existing cards retain their T. Read the current rules and pending request version.",
-    "Register once with a permanent parentCode before a qualifying draw; a registered code is required. Each bound invitee counts at most once after a completed draw. Default one invitee earns one draw credit; the group size and credits are configurable.",
-    "claimInviteCredits claims all accumulated credits, valid on the current UTC day; card and keeper fees are separate. syncInvitee can retry a missed qualifying notification. Fusion has no invitation commission.",
+    "Register once with a permanent parentCode before a qualifying draw; a registered code is required. Each invitee counts once when a draw with at least one paid card settles after binding. Mixed draws qualify. Keeper fees alone never qualify. By default one invitee earns one free Standard draw. Group size and rewards are configurable.",
+    "claimInviteCredits claims all free Standard rewards. Pending and claimed rewards never expire. One card per request is free. Keeper fees and gas still apply. syncInvitee can retry a missed qualifying notification. Fusion has no invitation commission.",
     "NFT base values use0.01 CELERY steps and render with two decimals; CELERY remains18 decimals. Preserve raw integer amounts and never round ERC20 calldata to display precision",
     "Fusion burns NFTs and mints CELERY",
     "CelWheel spin and spinBatch reuse sufficient Celery Gateway allowance or prepare an exact CELERY approval for explicit wallet confirmation. Each request settles FIFO using its actual pool; the spin budget is stake times count. Queued spins cannot be refunded.",

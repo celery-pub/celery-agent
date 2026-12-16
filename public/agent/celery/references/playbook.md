@@ -4,7 +4,7 @@
 
 How to decide what to do, using only the read-only tools: `inspect`, `plan`, `queue`, `advise`, `prepare` (prepares and simulates, never signs), `receipt` and the `operations` catalog (`celery_operations` over MCP; the MCP names are `celery_inspect`, `celery_plan`, `celery_queue`, `celery_advise`, ...). This file is guidance, not code: it adds no commands and no parameters. It is linked from [SKILL.md](../SKILL.md) and from the manifest (`references.playbook`). Mechanics live in [gameplay.md](gameplay.md), [economy.json](economy.json), [operations.json](operations.json), [state-machines.json](state-machines.json), [recovery.json](recovery.json) and [mcp.md](mcp.md). If this file disagrees with a live `inspect` or `advise` result, the live result wins.
 
-Conventions. BNB and CELERY have 18 decimals; inspect.account.balances reports both. Compute with raw integers. Card prices are quoted in BNB; a limited Standard offer can waive one card price, but keeper and network gas remain payable. Extra credits may be purchased with CELERY or claimed from invitations and expire at the next UTC midnight after delivery. Market prices use BNB or CELERY. "score" means the raw CELERY-scale intrinsic score of an NFT. Numeric examples are illustrative; read the current deployment rules from inspect and advise.
+Conventions. BNB and CELERY have 18 decimals; inspect.account.balances reports both. Compute with raw integers. Card prices are quoted in BNB; a limited Standard offer can waive one card price, but keeper and network gas remain payable. Extra credits purchased with CELERY expire at the next UTC midnight. Claimed invitation rewards grant free Standard draws and never expire. Market prices use BNB or CELERY. "score" means the raw CELERY-scale intrinsic score of an NFT. Numeric examples are illustrative; read the current deployment rules from inspect and advise.
 
 ## Queued draw scope
 
@@ -24,7 +24,7 @@ Start with [quickstart.md](quickstart.md): budgeted draws and collection → sam
 6. Never widen or relax user terms silently: price, minimum output, max fee, deadline, approval amount. If a quote drifts (`STATE_CHANGED`, `SLIPPAGE`, `FEE_EXCEEDED`, `EXPIRED`), stop and ask.
 7. Never loop. No blind retry, tight polling or repeated spins. An authorized routine can continue step by step with fresh state, remaining budget and the official wallet confirmations.
 8. Do not promise profit. Present expected value together with its risk and assumptions.
-9. `inspect` shows `round` data (quality weights, caps) only when you pass an explicit `roundId`; it has no default round. `plan` and `queue` choose the first active round with supply, preferring Standard when a holder or streak reward is available or its status is unknown, unless you pass `roundId`. `inspect` and `advise` do not accept `budget`; only `plan` and `queue` do (default zero spend).
+9. `inspect` shows `round` data (quality weights, caps) only when you pass an explicit `roundId`; it has no default round. `plan` and `queue` choose the first active round with supply, preferring Standard when a holder, streak or invitation reward is available or its status is unknown, unless you pass `roundId`. `inspect` and `advise` do not accept `budget`; only `plan` and `queue` do (default zero spend).
 
 ### 1.1 `plan` versus `queue` (`celery_plan` / `celery_queue`)
 

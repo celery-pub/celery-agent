@@ -66,21 +66,21 @@
     ],
     "feeMultipliersNote": "These initial multipliers use one quarter of the full pack price as their unit: 2 means 50%, 3 means 75%, and 4 means 100%. The first 12 BNB discount rates are configurable; all draw types and packs share one daily sequence, and draw 13 onward is always full price.",
     "unit": "Initial Standard full price is 6e17 USD18; each pack has an independently adjustable full price. Use packPricing and quoteMint.",
-    "batch": "Use at most one claimed Standard reward (holder before streak), then available task slots, then shared purchased or invitation credits; 1–20 cards per request. Round supply applies to every draw; the round wallet limit applies only to task/base slots.",
+    "batch": "Use at most one claimed Standard reward (holder, streak, invitation), then available task slots and finally purchased credits. Each request allows 1–20 cards. Round supply applies to every draw; the round wallet limit applies only to task/base slots.",
     "randomMiss": false,
     "refund": "Queued requests cannot refund.",
     "extra": {
       "baseCount": 3,
       "maxExtraCredits": 5,
       "baseIndependentOfTasks": true,
-      "sharedRoundSupplyAndWalletLimit": "Round supply applies to every draw; round wallet limit applies to free task credits, not purchased or invitation credits."
+      "sharedRoundSupplyAndWalletLimit": "Round supply applies to every draw. Only ordinary slots count toward the round wallet limit."
     },
     "taskPayment": {
       "sharedQuota": true,
       "paymentAsset": "BNB",
-      "note": "Claim task 40 once per UTC day while holding the configured CEL balance (initially 100 CEL); its Standard card-price waiver expires at the next UTC midnight. Claim task 0 on seven consecutive UTC days to unlock task 41. Missing a day resets an incomplete streak. At seven the streak stays locked until you explicitly claim task 41, which resets progress and grants one non-expiring Standard card-price waiver. Spend it before claiming another. Tasks 40 and 41 grant separate rewards outside the ordinary allowance. Each Standard request waives at most one card price. It uses the holder reward first, then the streak reward, then the once-per-address automatic waiver. Claimed rewards supply their own draw outside normal daily and round wallet limits. Only the automatic waiver consumes a normal slot or extra credit. The adjustable global daily cap (initially 100) applies only to claiming task 40. A claim takes a place even if unused. Once full, no more holder rewards can be claimed that UTC day. Existing rewards, streak claims and automatic waivers are unaffected. Every draw advances the shared daily discount sequence. Keeper and network gas still require BNB. CELERY buys extra same-day credits."
+      "note": "Claim task 40 once per UTC day while holding the configured CEL balance (initially 100 CEL); its Standard card-price waiver expires at the next UTC midnight. Claim task 0 on seven consecutive UTC days to unlock task 41. Missing a day resets an incomplete streak. At seven the streak stays locked until you explicitly claim task 41, which resets progress and grants one non-expiring Standard card-price waiver. Spend it before claiming another. Tasks 40 and 41 grant separate rewards outside the ordinary allowance. Each Standard request waives at most one card price. Priority is holder, streak, invitation and finally the once-per-address automatic waiver. Claimed rewards supply their own draw outside normal daily and round wallet limits. Only the automatic waiver consumes a normal slot or extra credit. The adjustable global daily cap (initially 100) applies only to claiming task 40. A claim takes a place even if unused. Once full, no more holder rewards can be claimed that UTC day. Existing rewards, streak and invitation claims and automatic waivers are unaffected. Every draw advances the shared daily discount sequence. Keeper and network gas still require BNB. CELERY buys extra same-day credits."
     },
-    "maxDailyIncludingExtras": "The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards. Claimed holder and streak rewards, purchased credits and invitation credits can supply additional draws. Card and keeper fees apply separately.",
+    "maxDailyIncludingExtras": "The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards. Claimed holder, streak and invitation rewards and purchased credits can supply additional draws. Card and keeper fees apply separately.",
     "taskUnlockCap": 9,
     "initialTaskTargets": {
       "holdNftCount": 5,
@@ -155,7 +155,7 @@
       }
     ],
     "sharedAcrossPacks": [
-      "free task and purchased/invitation extra credits",
+      "ordinary task slots, purchased credits and claimed Standard rewards",
       "one account-wide daily BNB discount sequence"
     ],
     "agentIdTask": {
@@ -171,7 +171,7 @@
       "20.625"
     ],
     "packHoldRequirement": "Standard is open; Advanced/Premium require the live wallet CELERY balance to meet rules.packHoldThreshold at request time. Thresholds can change; existing requests still settle.",
-    "maxNote": "The limit applies to initially available task and base credits; separately purchased or invitation credits expire at next UTC midnight; purchases have no daily business cap.",
+    "maxNote": "The limit applies to ordinary slots. Purchased credits expire at the next UTC midnight and have no daily purchase cap. Invitation rewards never expire.",
     "purchasedCredits": {
       "expiry": "next UTC midnight",
       "dailyBusinessCap": null,
@@ -485,11 +485,11 @@
   },
   "referrals": {
     "code": "keccak256(abi.encode(chainId,invites,wallet)). On new deployments invites and tasks share the DailyTasks proxy. The parent must be registered and binding is permanent.",
-    "qualification": "A bound invitee counts once after completing a draw; previous draws do not qualify.",
+    "qualification": "Each invitee counts once when a draw with at least one paid card settles after binding. Mixed draws qualify. Keeper fees and gas alone do not qualify.",
     "defaultGroupSize": 1,
     "defaultCreditsPerGroup": 1,
     "configuration": "The owner may configure both fields; a new group uses the terms saved when its first qualifying invitee bound, even after a retry, and an in-progress group keeps those terms. With no active group, the displayed target is the latest setting; a previously bound invitee can start a group using older terms.",
-    "claim": "Unclaimed credits accumulate across days. Claim all at once; credited draws expire at the next UTC midnight and still cost BNB.",
+    "claim": "Claim all pending rewards with claimInviteCredits. Both pending and claimed rewards last indefinitely. Each reward provides one free Standard draw. At most one card per request is free. Keeper fees and gas still apply.",
     "recovery": "Anyone can sync an invitee when a notification fails.",
     "limitations": "One wallet does not prove a unique human. Fusion has no referral commission."
   },
@@ -589,6 +589,6 @@
   },
   "parameterSnapshot": "Values and formulas are initial defaults; pending requests and CEL market orders retain their relevant rule and Gateway versions, while daily counters and wheel pool remain live. Celery Gateway and GameAttributes upgrades are administrator trust boundaries.",
   "nativeClaims": {
-    "model": "Failed BNB market payouts are held in Treasury claimableNative and withdrawn by the recipient through GameMarket.claimNative(to). Invitation rewards are draw credits claimed separately, not fusion shares."
+    "model": "Failed BNB market payouts are held in Treasury claimableNative and withdrawn by the recipient through GameMarket.claimNative(to). Claim invitation rewards separately for free Standard draws."
   }
 }

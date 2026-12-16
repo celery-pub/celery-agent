@@ -4,7 +4,7 @@ This repository contains the public Celery Agent client, MCP server and player-f
 
 The current public client supports gameplay, planning and experimental arena operations where enabled. Project-admin round configuration, protocol-vault withdrawals and acceptance of contract ownership are outside its preparation interface; previously installed clients and older releases may still support them. Contract administrators and on-chain governance remain in effect.
 
-Eligible addresses can draw their first Standard card with the card price waived automatically once per address. Task 40 (holder) and task 41 (check-in streak) offer separate waivers. Each Standard request can waive one card price at most. Check your live on-chain eligibility and quote. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded.
+Eligible addresses can draw their first Standard card with the card price waived automatically once per address. Each invitee counts once when a draw containing a paid card settles after binding. The inviter earns one free Standard draw by default. Pending and claimed invite rewards never expire. Standard draws use claimed holder rewards (task 40), streak rewards (task 41), then invite rewards before the automatic waiver. Each Standard request can waive one card price at most. Check your live on-chain eligibility and quote. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded.
 
 Collect eight positions of one quality to fuse for CELERY, recycle eligible cards, trade on-chain, reforge or upgrade cards. Spin the wheel only when the live `isOpen()` check returns true. Agent ID is optional.
 
