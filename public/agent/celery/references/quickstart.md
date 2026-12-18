@@ -157,7 +157,9 @@ node agent.mjs plan '{"baseUrl":"APPROVED_SITE","from":"WALLET_ADDRESS","roundId
 node agent.mjs prepare '{"baseUrl":"APPROVED_SITE","from":"WALLET_ADDRESS","operation":"requestMint","roundId":ROUND_ID,"quantity":1}'
 ```
 
-The last command only prepares a BNB-paid draw; do not execute it unless its worst-case cost fits the authorized budget. `prepare` itself does not enforce a session-wide budget. Even a zero-spend `plan` may propose fusion, which consumes existing NFTs: review card consumption separately from currency spending. Use `claimInviteCredits` to claim free Standard draws. Pending and claimed rewards never expire. For a purchase, explicitly authorize `buyDrawCredits`, quote the CELERY cost, and use purchased credits before UTC midnight. `inspect` and `advise` do not accept a budget.
+The last command only prepares a draw. `prepare` does not enforce a session-wide budget. Check the prepared `step.transaction.value` against the remaining authorized BNB budget and allow extra BNB for network gas. The value already includes the keeper reserve. A zero BNB budget excludes any request with a positive keeper reserve, including a single Standard draw with a waived card price and a fusion request. Authorize card consumption separately before fusion.
+
+Use `claimInviteCredits` to claim Standard card-price waivers. Pending and claimed rewards never expire. For a purchase, explicitly authorize `buyDrawCredits`, quote the CELERY cost, and use purchased credits before UTC midnight. `inspect` and `advise` do not accept a budget.
 
 Use both `blockNumber` and `snapshotBlockHash` to identify a snapshot. `advise` rechecks its selected block before returning, but later reorganizations and new blocks can still change the decision; refresh the inventory and quote before preparing a transaction. Receipt `blockHash` identifies the transaction's own block, which may differ from the snapshot block.
 

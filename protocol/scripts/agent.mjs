@@ -6287,6 +6287,19 @@ async function arenaPlanEntry(ctx, input, inventory, propose, skipped) {
   }
 }
 
+const PLANNER_COST_NOTE = "BNB costs include the keeper reserve for queued requests. A draw's transaction value covers the card price limit (quote + 2%) and the keeper reserve, even when the card price is zero. Network gas is extra.";
+
+function plannerCostReason(reason, step) {
+  if (step.drawPreview) {
+    const { cardQuoteBnb, cardValueBnb, transactionValueBnb, keeperFeeMaxBnb, estimatedGasFeeBnb } = step.drawPreview;
+    const gas = estimatedGasFeeBnb === null ? "estimate unavailable" : `estimated at ${estimatedGasFeeBnb} BNB`;
+    return `${reason} Card quote ${cardQuoteBnb} BNB. Transaction value ${transactionValueBnb} BNB includes the ${cardValueBnb} BNB card price limit and the ${keeperFeeMaxBnb} BNB keeper reserve. Network gas is extra (${gas}).`;
+  }
+  if (step.method === "requestMerge")
+    return `${reason} The transaction value is the ${formatUnits(BigInt(step.transaction.value), 18)} BNB keeper reserve. Network gas is extra.`;
+  return reason;
+}
+
 export async function plan(ctx, input) {
   must(ctx.from && same(ctx.from, input.from), "SIGNER", "from must match the account used to load this snapshot");
   const requested = {
@@ -6329,7 +6342,7 @@ export async function plan(ctx, input) {
       priority: actions.length + 1,
       kind,
       operation,
-      reason,
+      reason: plannerCostReason(reason, first),
       input: authorizedInput,
       command: commandFor(authorizedInput),
       cost: { nativeWeiMax: native, celeryUnits: celery },
@@ -6394,7 +6407,7 @@ export async function plan(ctx, input) {
     fusionSet = await confirmSet(ctx, firstComplete);
     if (fusionSet.merge)
       await propose("fusion", fusionSet.merge.operation, { tokenIds: fusionSet.merge.tokenIds, minOutUnits: fusionSet.merge.minOutUnits },
-        `A complete same-quality set exists (${fusionSet.qualityName}, estimated user output ${fusionSet.onChain.userOutput.formatted} CELERY): free to request, burns the eight cards`);
+        `Fusion locks all eight cards in the ${fusionSet.qualityName} set and burns them at settlement. Estimated output after the fusion fee is ${fusionSet.onChain.userOutput.formatted} CELERY.`);
     else skipped.push({ operation: "requestMerge", kind: "fusion", code: fusionSet.onChainUnavailable?.code ?? "PREVIEW_FAILED", reason: fusionSet.onChainUnavailable?.message ?? "Fusion preview unavailable" });
   }
   // Task slots and extra credits are shared across packs; card and keeper fees are separate.
@@ -6414,7 +6427,7 @@ export async function plan(ctx, input) {
       .catch((e) => { const { code, message } = errorInfo(e); return { code, reason: message }; });
     if (chosen.code) skipped.push({ operation: "requestMint", kind: "draw", ...chosen });
     else await propose("draw", "requestMint", { roundId: String(round.id), quantity: chosen.q, maxDrawCredits: String(chosen.paidCredits) },
-      `${chosen.q} draw(s) in round ${round.id}, up to ${chosen.paidCredits} extra credits, paid in BNB (quote ${formatUnits(chosen.fee, 18)} BNB, worst case ${formatUnits(chosen.worst, 18)})`, { native: chosen.worst });
+      `${chosen.q} draw${chosen.q === 1 ? "" : "s"} in round ${round.id}, up to ${chosen.paidCredits} extra credits.`, { native: chosen.worst });
   }
   // Upgrade only when it completes a higher-quality set; reforge only with positive expected value.
   const upgrades = upgradeCandidates(ctx, analysis);
@@ -6445,7 +6458,7 @@ export async function plan(ctx, input) {
       requested,
       plannedWorstCase: { maxNativeWei: spent.native, maxCeleryUnits: spent.celery },
       remaining: { maxNativeWei: left.native, maxCeleryUnits: left.celery },
-      note: "Worst-case spend of the recommended actions includes the keeper prepayment and BNB draw quote+2%; the request transaction's own gas is extra. Default budget is zero: only free actions are suggested",
+      note: `The default budget is zero. ${PLANNER_COST_NOTE}`,
     },
     actions,
     skipped,
@@ -6546,7 +6559,7 @@ export async function queue(ctx, input) {
       "After EVERY step: celery_receipt/receipt must return verified=true, then run plan or queue again. Later steps were computed on one snapshot and may be stale or no longer valid after any step.",
       "Steps with input:null depend on a result that does not exist yet (a requestId); they are never invented. Run plan/queue after the earlier step's receipt to get the real input.",
       "Each step still goes through prepare, which returns the real transaction steps (including any required approval). Claimed daily tasks only raise draw allowance after their receipts, so a replan may offer more draws.",
-      "Worst case: BNB at quote+2%, CELERY exact; gas is not included. totalWorstCase never exceeds the requested budget.",
+      `${PLANNER_COST_NOTE} CELERY costs are exact. totalWorstCase never exceeds the requested budget.`,
     ],
   };
 }
