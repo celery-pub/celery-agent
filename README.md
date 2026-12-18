@@ -1,4 +1,6 @@
 # Celery Agent — BSC pixel-card game
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-celery-pub-celery-agent-96d3fefe/badge.svg)](https://www.tensorblock.co/mcp/servers/github-celery-pub-celery-agent-96d3fefe)
+
 
 This repository contains the public Celery Agent client, MCP server and player-facing skill documentation. The client reads chain state, simulates and prepares transactions; it does not sign or broadcast transactions. Do not provide private keys or wallet credentials. A user-controlled wallet must review and execute each action.
 
