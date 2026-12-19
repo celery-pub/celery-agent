@@ -32,10 +32,10 @@ Skills can be discovered and installed through [skills.sh](https://skills.sh). D
 
 ### Start a local MCP server with npx
 
-Use Node.js 22 or newer and Git. Review a [public commit](https://github.com/celery-pub/celery-agent/commits/main/) that includes the `celery-mcp` executable and set `REVIEWED_COMMIT` to its full 40-character hash. From any directory, run
+Use Node.js 22 or newer. Review a [public commit](https://github.com/celery-pub/celery-agent/commits/main/) that includes the `celery-mcp` executable and set `REVIEWED_COMMIT` to its full 40-character hash. From any directory, run
 
 ```sh
-CELERY_BASE_URL=https://app.celery.trade npx --ignore-scripts "github:celery-pub/celery-agent#${REVIEWED_COMMIT:?Set a reviewed public commit hash}"
+CELERY_BASE_URL=https://app.celery.trade npx --ignore-scripts "https://github.com/celery-pub/celery-agent/archive/${REVIEWED_COMMIT:?Set a reviewed public commit hash}.tar.gz"
 ```
 
 This starts a local stdio server with the documentation from that revision. It does not connect a wallet, sign or send transactions. npx downloads code into its cache. The commit pins the source, while npm can resolve transitive dependencies again. For a locked installation, follow the checkout instructions below.
