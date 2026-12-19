@@ -13,7 +13,7 @@
     "meaning": "Funds enter the user wallet, not a Treasury recharge account",
     "gas": "BNB is separate and paid by transaction initiator",
     "actions": {
-      "draw": "Card prices use the USD-priced live BNB quote; the limited Standard offer may waive one card price. CELERY optionally buys additional same-day credits. Keeper and network gas still require BNB.",
+      "draw": "Card prices use the USD-priced live BNB quote. Each Standard request can waive at most one card price. CELERY optionally buys additional same-day credits. Keeper and network gas still require BNB.",
       "market": "selected BNB or CELERY + gas",
       "reforge": "CELERY + gas",
       "fusion": "eight owned available positions + gas",

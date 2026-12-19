@@ -60,7 +60,7 @@
     ],
     "mintPayments": "MintRequest.fee is BNB wei; usdFee and oracle fields record the accepted quote. New requests use requestMint. CEL separately purchases extra credits.",
     "settlement": "Requests settle via the queue after their earliest target block; they cannot be refunded or rerolled. Market BNB refunds and payouts may be claimed separately.",
-    "mintPricing": "DailyMint reads its configured Chainlink BNB/USD feed directly for paid draws. A fully waived card price skips the price lookup. All packs and credits share the daily discount sequence; the limited Standard offer can waive one card price while keeper and network gas remain payable."
+    "mintPricing": "DailyMint reads its configured Chainlink BNB/USD feed directly for paid draws. A fully waived card price skips the price lookup. All packs and credits share the daily discount sequence. Each Standard request can waive at most one card price. Keeper and network gas still cost BNB."
   },
   "reforge": {
     "lock": "unique actionNonce-derived lockKey plus NFT revision, original owner and protection mask",
