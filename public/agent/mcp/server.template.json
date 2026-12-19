@@ -1,15 +1,16 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "trade.celery/celery",
-  "title": "Celery — BSC Pixel Card Game",
-  "description": "Play Celery on BSC: inspect, plan, simulate and prepare gameplay with Agent ID; never signs.",
-  "version": "1.0.12",
+  "title": "Celery — BNB Chain Pixel Card Game (BSC)",
+  "description": "Preview draw costs, check Agent ID tasks and plan for Binance Agentic Wallet. Never signs.",
+  "version": "1.0.13",
   "websiteUrl": "https://app.celery.trade/agents/",
+  "icons": [{ "src": "https://app.celery.trade/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] }],
   "repository": { "url": "https://github.com/celery-pub/celery-agent", "source": "github" },
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/celery-pub/celery-agent/releases/download/mcp-v1.0.12/celery-mcp-1.0.12.mcpb",
+      "identifier": "https://github.com/celery-pub/celery-agent/releases/download/mcp-v1.0.13/celery-mcp-1.0.13.mcpb",
       "transport": { "type": "stdio" }
     }
   ]

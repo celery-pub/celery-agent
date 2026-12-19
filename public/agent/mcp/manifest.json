@@ -1,9 +1,9 @@
 {
   "manifest_version": "0.3",
   "name": "celery-mcp",
-  "display_name": "Celery — BSC Pixel Card Game",
-  "version": "1.0.12",
-  "description": "Inspect, plan and prepare Celery gameplay on BSC with a local MCP server. Never signs or broadcasts.",
+  "display_name": "Celery — BNB Chain Pixel Card Game (BSC)",
+  "version": "1.0.13",
+  "description": "Preview draw costs, check Agent ID tasks and plan BNB Chain card moves. Never signs or broadcasts.",
   "author": { "name": "Celery", "url": "https://app.celery.trade/agents/" },
   "repository": { "type": "git", "url": "https://github.com/celery-pub/celery-agent" },
   "homepage": "https://app.celery.trade/agents/",
