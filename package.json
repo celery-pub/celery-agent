@@ -7,5 +7,9 @@
   },
   "dependencies": {
     "viem": "2.58.10"
+  },
+  "version": "1.0.13",
+  "bin": {
+    "celery-mcp": "protocol/scripts/mcp-server.mjs"
   }
 }
