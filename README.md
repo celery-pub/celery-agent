@@ -1,14 +1,30 @@
-# Celery Agent — BSC pixel-card game
+# Celery Agent · Pixel cards on BNB Chain
 
-This repository contains the public Celery Agent client, MCP server and player-facing skill documentation. The client reads chain state, simulates and prepares transactions; it does not sign or broadcast transactions. Do not provide private keys or wallet credentials. A user-controlled wallet must review and execute each action.
+[Free 1v1 for players](https://app.celery.trade/draw?play=quick#practice) · [Daily challenge](https://app.celery.trade/draw?play=daily#practice) · [Preview draw costs](https://app.celery.trade/draw#lifetime-reward)
 
-The current public client supports gameplay, planning and experimental arena operations where enabled. Project-admin round configuration, protocol-vault withdrawals and acceptance of contract ownership are outside its preparation interface; previously installed clients and older releases may still support them. Contract administrators and on-chain governance remain in effect.
+**18+** · Try a sample pack and fight a rival in the browser. Practice needs no wallet or stake. It awards no NFT, prize or ranked XP. [See the result from 13 HP against 47](https://app.celery.trade/draw?battle=v1.q1323272823777198267.s3&via=share#practice).
 
-Eligible addresses can draw their first Standard card with the card price waived automatically once per address. Each invitee counts once when a draw containing a paid card settles after binding. The inviter earns one free Standard draw by default. Pending and claimed invite rewards never expire. Standard draws use claimed holder rewards (task 40), streak rewards (task 41), then invite rewards before the automatic waiver. Each Standard request can waive one card price at most. Check your live on-chain eligibility and quote. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded.
+[免费开一包样卡](https://app.celery.trade/draw?play=quick#practice) · [查看正式抽卡费用](https://app.celery.trade/draw#lifetime-reward) · [质押状态](https://app.celery.trade/profile#staking)。练习无需钱包或质押。付费排位使用钱包里可用的 CEL，质押余额不能直接用于报名。
 
-Collect eight positions of one quality to fuse for CELERY, recycle eligible cards, trade on-chain, reforge or upgrade cards. Spin the wheel only when the live `isOpen()` check returns true. Agent ID is optional.
+This repository contains the Celery player CLI, MCP server and [Agent skill](public/agent/celery/SKILL.md). The client reads chain state, simulates and prepares transactions. It cannot sign or broadcast. Your wallet controls execution. Keep private keys, credentials and pairing codes out of chat. The player client excludes round administration, protocol-vault withdrawals and acceptance of contract ownership. Older clients may differ.
 
-[Game](https://app.celery.trade) · [Agent guide](https://app.celery.trade/agent) · [60-second demo](https://app.celery.trade/media/celery/) · [Skill](public/agent/celery/SKILL.md)
+**Before installing**, review the [Snyk Skill report](https://www.skills.sh/celery-pub/celery-agent/celery/security/snyk). On 12 December 2026 it reported HIGH / fail with five findings. It does not identify the scanned revision. Review the code and the [wallet setup and approval boundaries](public/agent/celery/references/quickstart.md) for the version you intend to use.
+
+## First draw, staking and ranked play
+
+**Check costs without an address.** Read the [one-card example](https://app.celery.trade/api/v1/draw-quote) for the BNB reservation and Keeper prepayment. The example leaves your eligibility and network gas unknown. An eligible address can use the automatic Standard card-price waiver once. A draw uses a slot or credit. Keeper prepayment and network gas still cost BNB. Draws are random. Accepted requests cannot be cancelled or refunded, and settlement can fail.
+
+Standard uses at most one card-price waiver per request. It uses claimed rewards from task 40, the seven-day streak and invitations in that order, then the automatic waiver. A new invitee counts once after a draw containing a paid card settles following binding. The default invite reward covers one Standard card price. Pending and claimed invitation rewards do not expire.
+
+| Player question | What to check |
+| --- | --- |
+| Does my balance qualify? | On BSC, task 40, Advanced and Premium packs and NFT fee discounts use **active stake**. Standard has no staking requirement. Check current thresholds and daily availability. A pending exit stops counting immediately. Collect separately after the cooldown. Staking pays no yield. |
+| Can I use staked CEL to enter ranked play? | Ranked entry requires **spendable CEL**. Even with 1,000 active CEL, a zero liquid balance cannot pay a 10 CEL entry. You can lose the full entry. The BNB Keeper fee is nonrefundable even if unmatched. Gas is extra. |
+| How do I inspect a lineup? | Use one card for [1v1](https://app.celery.trade/ladder?format=1v1) or three distinct cards in lane order for [3v3](https://app.celery.trade/ladder). The formats have separate queues, XP and rankings. In MCP, see the [read-only quote inputs](public/agent/celery/references/mcp.md) before considering an action. |
+
+Check that the installed client supports `joinLadder` and `stake` and the deployment and ABI include the matching modules. Use the same reviewed revision for the client, data files and references. Never grant approval or prepare a paid action as part of a free trial.
+
+[Gameplay and fees](public/agent/celery/references/gameplay.md) · [Agent guide](https://app.celery.trade/agent) · [Operations](public/agent/celery/references/operations.json) · [Security](public/agent/celery/references/security.md)
 
 ## Install the skill
 

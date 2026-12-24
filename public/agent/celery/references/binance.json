@@ -164,7 +164,7 @@
     "No chain31337 or unsupported testnet97 baw calls",
     "No guarantee of AI-only autonomy or Binance endorsement"
   ],
-  "celeryAdmission": "Core gameplay accepts ordinary wallets. Task39 alone checks schema4 deployment.gate.isEligible(from); experimental arena retains its own gate.",
+  "celeryAdmission": "Ordinary wallets can play. Task 39 checks the live identity gate. Ladder participation has no Agent ID requirement.",
   "status": "Official flow reference only; this helper does not run/authenticate Binance or certify the production deployment or its block-based randomness",
   "governance": "The public player client does not prepare acceptance of contract ownership, round configuration or protocol-vault withdrawals. Account-level Agent ID status does not add a governance/exit gate; on-chain owner permissions remain in effect.",
   "checkedAt": "2026-11-24",

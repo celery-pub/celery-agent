@@ -69,6 +69,417 @@ export function cardRequestFromEvents(kind, id, status, events, createdAt) {
     outputTokenId: finish ? BigInt(finish.tokenId) : 0n };
 }
 
+// Wire-compatible with LadderBattle. The browser and standalone player use the
+// same decoder. Inputs are the locked effective genes and the committed rules.
+
+
+const ladderWords = Array(7).fill({ type: "uint256" });
+const ladderOrders = [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]];
+
+function ladderRoll(seed, groupId, match) {
+  return (purpose, lane = 0, round = 0, slot = 0, modulus = 10000) => {
+    const data = [seed, groupId, purpose, match, lane, round, slot].map(BigInt);
+    return Number(BigInt(keccak256(encodeAbiParameters(ladderWords, data))) % BigInt(modulus));
+  };
+}
+
+export function ladderPairing(seed, groupId, count, weights) {
+  if ((count !== 3 && count !== 4) || weights.length !== 3 || !weights.some(Boolean))
+    throw Error("Invalid ladder group");
+  const roll = ladderRoll(seed, groupId, 0)(0, 0, 0, 0, weights[0] + weights[1] + weights[2]);
+  if (roll < weights[0]) return [0, 1, 2, 3];
+  if (roll < weights[0] + weights[1]) return [0, 2, 1, 3];
+  return count === 3 ? [1, 2, 0, 3] : [0, 3, 1, 2];
+}
+
+export function ladderFighter(value, rules) {
+  const g = BigInt(value);
+  const base = Number(g & 65535n), element = Number(g >> 36n);
+  const attack = Number((g >> 16n) & 1023n), defense = Number((g >> 26n) & 1023n);
+  const speed = 1000 - attack - defense;
+  if (!base || element > 3 || element < 0 || speed < 0) throw Error("Invalid ladder card");
+  return {
+    base, attack, defense, speed, element,
+    role: attack >= defense && attack >= speed ? 0 : defense >= speed ? 1 : 2,
+    hp: 85 + Math.floor(45 * defense / 1000), force: 850 + Math.floor(45 * attack / 100),
+    followBps: Math.min(3000, speed * rules.followBps),
+  };
+}
+
+export function ladderMissBps(me, other, rules) {
+  return Math.max(200, Math.min(800, rules.missBps + other.speed - me.speed));
+}
+
+export function ladderLineup(genes, rules) {
+  if (genes.length === 1) {
+    const card = ladderFighter(genes[0], rules);
+    // The common factor of four in the contract's q cancels in the damage ratio.
+    return { power: card.base, bonus: 0, mono: false, roles: false,
+      fighters: [{ ...card, p: card.base, q: card.base }] };
+  }
+  if (genes.length !== 3) throw Error("Choose one or three cards");
+  const team = genes.map(value => ladderFighter(value, rules));
+  const roles = new Set(team.map(c => c.role)).size === 3;
+  const mono = team.every(c => c.element === team[0].element);
+  const bonus = Math.min(rules.synergyCap, (roles ? rules.roles : 0) + (mono ? rules.sameElement : 0));
+  const fighters = team.map(c => ({ ...c, p: Math.floor(c.base * (1000 + bonus) / 1000) }));
+  const power = fighters.reduce((total, c) => total + c.p, 0);
+  if (power > 65535 || !Number.isSafeInteger(power)) throw Error("Invalid ladder power");
+  return { power, bonus, mono, roles, fighters: fighters.map(c => ({ ...c, q: c.p * 3 + power })) };
+}
+
+export function replayLadder(seed, groupId, match, a, b, rules) {
+  if (a.length !== b.length) throw Error("Mismatched ladder formats");
+  const left = ladderLineup(a, rules), right = ladderLineup(b, rules);
+  const draw = ladderRoll(seed, groupId, match);
+  if (a.length === 1) return ladderLanes(left, right, rules, draw, 0, [0]);
+  const permutation = draw(1, 0, 0, 0, 6);
+  return ladderLanes(left, right, rules, draw, permutation, ladderOrders[permutation]);
+}
+
+// Browser practice uses the pairing draw for the sample opponent. Combat uses
+// distinct draws from the same seed, just like a ranked group.
+export function ladderRivalIndex(seed, count) {
+  return ladderRoll(seed, 1, 0)(0, 0, 0, 0, count);
+}
+
+export function replayDuel(seed, a, b, rules) {
+  return replayLadder(seed, 1, 0, [a], [b], rules);
+}
+
+function ladderLanes(left, right, rules, draw, permutation, opponents) {
+  const lanes = opponents.map((opponent, lane) => {
+    const pair = [left.fighters[lane], right.fighters[opponent]];
+    const hp = pair.map(c => c.hp);
+    const hits = [];
+    for (let round = 1; round <= 6 && hp[0] && hp[1]; round++) {
+      const first = draw(2, lane, round, 0, 2);
+      for (const slot of [first, 1 - first, first + 2, 3 - first]) {
+        if (!hp[0] || !hp[1]) break;
+        const side = slot % 2, target = 1 - side, follow = slot >= 2;
+        const me = pair[side], other = pair[target];
+        if (follow && draw(5, lane, round, side) >= me.followBps) continue;
+        const missBps = ladderMissBps(me, other, rules);
+        const miss = draw(3, lane, round, slot) < missBps;
+        const crit = !miss && !follow && draw(6, lane, round, slot) < rules.critBps;
+        const rel = (4 + other.element - me.element) % 4;
+        const e = 1000 + (rel === 1 ? rules.element : rel === 3 ? -rules.element : 0);
+        const v = 10000 - rules.varianceBps + draw(4, lane, round, slot, 2 * rules.varianceBps + 1);
+        const n = 13n * BigInt(3 * me.q + other.q) * BigInt(me.force) * BigInt(e) * BigInt(v)
+          * BigInt(crit ? rules.critPercent : 100);
+        const damage = miss ? 0 : Math.max(1, Number(n / (BigInt(me.q + other.q) * 10n ** 12n)));
+        hp[target] = Math.max(0, hp[target] - damage);
+        hits.push({ round, side, follow, missBps, miss, crit, damage, hp: [...hp] });
+      }
+    }
+    const result = Math.sign(hp[0] * pair[1].hp - hp[1] * pair[0].hp);
+    return { lane, opponent, result, hits };
+  });
+  return { left, right, permutation, lanes, score: lanes.reduce((score, v) => score + v.result, 0) };
+}
+
+// A caller must still check the selected block hash against its RPC and the
+// consumer/request against the original source. This reproduces CeleryRandom._seed.
+export function ladderSeed(chainId, source, arena, requestId, block, hash) {
+  const types = ["uint256", "address", "address", "uint256", "uint64", "bytes32"].map(type => ({ type }));
+  const data = [BigInt(chainId), source, arena, BigInt(requestId), BigInt(block), hash];
+  return BigInt(keccak256(encodeAbiParameters(types, data))) || 1n;
+}
+
+
+
+
+export const ladderFeeSelector = toFunctionSelector("finishLadderSeed(uint256)");
+const ladderStakes = rules => [rules.lowCel, rules.midCel, rules.highCel].map(cel => BigInt(cel) * 10n ** 18n);
+
+const ladderSame = (a, b) => Boolean(a && b && a.toLowerCase() === b.toLowerCase());
+const ladderCheck = (ok, message) => { if (!ok) throw Error(message); };
+
+export const ladderDivisions = [
+  { start: 600, name: "Trailhead" },
+  { start: 960, name: "Contender" },
+  { start: 1020, name: "Ascendant" },
+  { start: 1080, name: "Pinnacle" },
+];
+export const ladderMaxXP = 3000;
+export function ladderTier(xp) {
+  return (ladderDivisions.findLast(d => xp >= d.start) ?? ladderDivisions[0]).name;
+}
+
+export function ladderConfigured(d) {
+  return Boolean(d?.ladderArena && d.ladderQueue && d.gateway && d.nft && d.celery && d.gameplayRegistry &&
+    d.coreUpgradeManager && d.random && d.treasury && Number.isInteger(d.ladderFeeSource) && d.ladderFeeSource >= 6 &&
+    d.ladderFeeSource <= 255 && d.ladderFeeSource !== d.stakingSource && /^[1-9]\d*$/.test(String(d.ladderStartBlock)));
+}
+
+// Only required for enabling new approvals or joining. Never gate exits on a
+// current Registry entry or an active Random consumer.
+export async function checkLadderBindings({ addresses: d, read }) {
+  ladderCheck(ladderConfigured(d), "Paid ladder is unavailable");
+  const a = d.ladderArena, q = d.ladderQueue;
+  const links = [
+    ["coreUpgradeManager", "moduleAddress", a, stringToHex("ext.ladder", { size: 32 })],
+    ["gameplayRegistry", "extraCollector", a, d.ladderFeeSource],
+    ["ladderArena", "queue", q], ["ladderQueue", "arena", a],
+    ["ladderArena", "coordinator", d.random], ["ladderArena", "nft", d.nft],
+    ["ladderArena", "celery", d.celery], ["treasury", "gateway", d.gateway],
+    ["ladderArena", "coreUpgradeManager", d.coreUpgradeManager],
+    ["ladderQueue", "coreUpgradeManager", d.coreUpgradeManager],
+  ];
+  const checks = await Promise.all([
+    ...links.map(async ([key, fn, expected, ...args]) => ladderSame(await read(key, fn, args), expected)),
+    read("coreUpgradeManager", "registeredProxy", [a]), read("coreUpgradeManager", "registeredProxy", [q]),
+    read("random", "allowedConsumers", [a]), read("random", "wheelConsumers", [a]).then(x => x === false),
+    read("random", "quoteSettlementFee", [ladderFeeSelector, 1, 1n]).then(x => x > 0n),
+    read("ladderArena", "feeSource").then(x => x === d.ladderFeeSource),
+  ]);
+  ladderCheck(checks.every(x => x === true), "Ladder binding mismatch. Check the deployment.");
+}
+
+// Fixed-size contract slots are an ABI detail. Show and sign only the real card(s).
+export function ladderSlots(values) {
+  ladderCheck(values.length === 1 || values.length === 3, "Choose one or three cards");
+  return values.length === 1 ? [values[0], 0n, 0n] : values;
+}
+
+function ladderCards(ticket) {
+  if (!ticket?.cardTier) return ticket;
+  for (const field of [ticket.ids, ticket.revisions, ticket.genes])
+    ladderCheck(!field[1] && !field[2], "Unexpected single-card slots");
+  return { ...ticket, ids: ticket.ids.slice(0, 1), revisions: ticket.revisions.slice(0, 1), genes: ticket.genes.slice(0, 1) };
+}
+
+export function ladderBoard(status, solo) {
+  return { ...status, ...(solo ? status.boards.solo : status.boards.team), solo };
+}
+
+async function ladderTicket({ addresses: d, read, from, timestamp }, id, solo) {
+  const ticket = id ? ladderCards(await read("ladderArena", "ticket", [id])) : null;
+  if (ticket) ladderCheck(ladderSame(ticket.player, from) && Boolean(ticket.cardTier) === solo, "Refresh ladder tickets");
+  const group = ticket?.groupId && ticket.status !== 1 ? await read("ladderArena", "group", [ticket.groupId]) : null;
+  let target = null, selected = null;
+  if (group && [d.random, ...(d.randomHistory ?? [])].some(a => ladderSame(a, group.source))) {
+    const [future, entropy] = await Promise.all([
+      read("random", "futureRequests", [group.requestId], group.source).catch(() => null),
+      group.seed ? read("random", "selectedEntropy", [group.requestId], group.source).catch(() => null) : null,
+    ]);
+    if (ladderSame(future?.[0], d.ladderArena)) {
+      target = future[1];
+      selected = entropy?.[0] ?? null;
+    }
+  }
+  const state = !ticket ? "idle" : ticket.pendingUnlock ? "unlock pending"
+    : ticket.status === 1 ? (ticket.validUntil < timestamp ? "expired" : "waiting")
+    : ticket.status === 3 ? "returning" : group?.seed ? "settling" : "waiting for seed";
+  return { id, ticket, group, target, selected, state,
+    unused: ticket ? BigInt(ticket.remaining) * ticket.stake : 0n, committed: ticket?.status === 2 ? ticket.stake : 0n };
+}
+
+// Both queues share one block, allowance, credit and UTC game count. An explicit
+// format always wins, even if the wallet only has a ticket in the other queue.
+export async function ladderStatus(ctx, solo) {
+  const { addresses: d, read, from, timestamp } = ctx;
+  ladderCheck(ladderConfigured(d), "Paid ladder is unavailable");
+  const [lanes, season, ids, claimable, halted, frozen, capacity, version, nftApproved, moduleAllowance] = await Promise.all([
+    Promise.all([0, 1, 2, 3, 4, 5].map(lane => read("ladderQueue", "laneStatus", [lane]))), read("ladderQueue", "season"),
+    from ? read("ladderArena", "currentTickets", [from]) : [0n, 0n],
+    from ? read("ladderArena", "claimable", [from]) : 0n,
+    read("ladderArena", "paused"), read("ladderQueue", "paused"), read("ladderArena", "capacity"),
+    read("ladderQueue", "version"),
+    from ? read("nft", "externalLockApprovals", [from, d.ladderArena]).catch(() => null) : null,
+    from ? read("gateway", "additionalCollectorAllowance", [from, d.ladderArena]).catch(() => null) : null,
+  ]);
+  const [tickets, ratings, today, rules] = await Promise.all([
+    Promise.all(ids.map((id, index) => ladderTicket(ctx, id, index === 1))),
+    Promise.all([false, true].map(mode => from ? read("ladderQueue", "rating", [from, season[0], mode]) : null)),
+    from ? read("ladderQueue", "dailyCount", [from, Number(timestamp / 86400n)]) : 0,
+    read("ladderQueue", "rules", [version]),
+  ]);
+  const board = index => {
+    const rating = ratings[index];
+    const levels = ladderStakes(rules).map((stake, tier) => {
+      const [waiting, start] = lanes[index * 3 + tier];
+      return { tier, stake, waiting, start };
+    });
+    const waiting = levels.reduce((sum, row) => sum + row.waiting, 0n);
+    return { ...tickets[index], levels, waiting, rating, tier: rating && ladderTier(rating.xp) };
+  };
+  const boards = { team: board(0), solo: board(1) };
+  return ladderBoard({ boards, version, rules, nftApproved, moduleAllowance, season: season[0], seasonEnd: season[2],
+    claimable, paused: halted || frozen, capacity: capacity[0], today }, solo ?? (!ids[0] && !!ids[1]));
+}
+
+export async function ladderQuote(ctx, ids, games, tier, current) {
+  ladderCheck([0, 1, 2].includes(tier), "Choose a stake tier from 0 to 2");
+  const { addresses: d, from, read, timestamp } = ctx;
+  const solo = ids.length === 1;
+  ladderCheck(from && (solo || ids.length === 3) && ids.every(id => id > 0n) &&
+    new Set(ids.map(BigInt)).size === ids.length, "Choose one card or three distinct cards");
+  ladderCheck([1, 3, 5].includes(games), "Choose 1, 3 or 5 games");
+  await checkLadderBindings(ctx);
+  const [terms, preview, allowance, balance, status, price, recipient] = await Promise.all([
+    read("ladderArena", "terms", [tier, solo]), read("ladderQueue", "preview", [from, ladderSlots(ids)]),
+    read("celery", "allowance", [from, d.gateway]),
+    read("celery", "balanceOf", [from]), current ? ladderBoard(current, solo) : ladderStatus(ctx, solo),
+    ctx.client.getGasPrice(), read("random", "keeperRecipient"),
+  ]);
+  ladderCheck(ladderSame(terms.gateway, d.gateway) && terms.policy > 0 && terms.end > timestamp, "Refresh ladder terms");
+  ladderCheck(games <= terms.maxGames, "Game count exceeds the current limit");
+  const { rules, nftApproved, moduleAllowance } = status;
+  ladderCheck(status.version === terms.version && nftApproved != null && moduleAllowance != null, "Refresh permissions");
+  const genes = preview[0].slice(0, ids.length);
+  const team = { ...ladderLineup(genes, rules), cardTier: preview[3] };
+  ladderCheck(solo === Boolean(team.cardTier), "Ladder format changed");
+  ladderCheck(team.power === preview[2] && status.levels[tier].stake === terms.stake, "Team or price changed");
+  // Quote the exact count sent to the queue. Batch pricing and rounding apply once per ticket.
+  const gasPriceWei = BigInt(price);
+  ladderCheck(gasPriceWei > 0n || ctx.chainId !== 56, "Invalid network gas price");
+  const quotedWei = await read("random", "quoteSettlementFee", [ladderFeeSelector, games, gasPriceWei]);
+  const keeper = { recipient, selector: ladderFeeSelector, count: games, gasPriceWei, quotedWei,
+    maxWei: quotedWei * 3n };
+  const budget = terms.stake * BigInt(games);
+  const pot = terms.stake * 2n;
+  const fee = pot * BigInt(rules.feeBps) / 10000n;
+  const other = solo ? status.boards.team : status.boards.solo;
+  const otherGames = (other.ticket?.remaining ?? 0) + Number(other.committed > 0n);
+  const blocked = status.paused ? "Entry paused" : status.id ? "Already in the queue"
+    : !status.capacity ? "New groups at capacity" : status.today >= terms.dailyCap ? "Daily limit reached"
+    : balance < budget ? "Not enough CEL" : null;
+  const next = blocked ? null : !nftApproved ? "lock" : allowance < budget ? "payment"
+    : moduleAllowance < budget ? "module" : "join";
+  return { solo, terms, rules, team, games, tier, keeper, budget, fee, winner: pot - fee, balance, blocked, next,
+    ids, genes, revisions: preview[1].slice(0, ids.length), nftApproved, allowance, moduleAllowance,
+    otherGames, dailyRemaining: Math.max(0, terms.dailyCap - status.today) };
+}
+
+// Show whether the selected lineup could form a group if it led the visible
+// window. The contract rechecks power, XP and (for 1v1) T across every pair.
+export function ladderWindow(team, xp, rules, others) {
+  const { bandBps: band, xpGap, soloTierGap } = rules;
+  const { power, cardTier = 0 } = team;
+  const compatible = (a, b) => Math.max(a.power, b.power) * 10000 <= Math.min(a.power, b.power) * band &&
+    Math.abs(a.xp - b.xp) <= xpGap && (!cardTier || Math.abs(a.cardTier - b.cardTier) <= soloTierGap);
+  const visible = others.slice(0, 15);
+  const candidates = visible.filter(t => compatible({ power, xp, cardTier }, t)).slice(0, 6);
+  let possible = 0;
+  outer: for (const [i, a] of candidates.entries()) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      const b = candidates[j];
+      if (!compatible(a, b)) continue;
+      possible = 3;
+      if (candidates.slice(j + 1).some(c => compatible(a, c) && compatible(b, c))) {
+        possible = 4;
+        break outer;
+      }
+    }
+  }
+  return { minPower: Math.ceil(power * 10000 / band), maxPower: Math.floor(power * band / 10000),
+    minXP: Math.max(ladderDivisions[0].start, xp - xpGap), maxXP: Math.min(ladderMaxXP, xp + xpGap), visible: visible.length,
+    ...(cardTier ? { minTier: Math.max(1, cardTier - soloTierGap), maxTier: Math.min(10, cardTier + soloTierGap) } : {}),
+    compatible: candidates.length, possible };
+}
+
+export async function ladderPreview(ctx, team, status, tier) {
+  const solo = Boolean(team.cardTier);
+  const { id, levels, rating } = ladderBoard(status, solo);
+  if (id || !rating) return null;
+  const others = [];
+  const level = levels[tier];
+  if (level.start) {
+    const [ids] = await ctx.read("ladderQueue", "window", [level.start]);
+    const active = ids.slice(0, 15).filter(Boolean);
+    for (let i = 0; i < active.length; i += 5) {
+      const rows = await Promise.all(active.slice(i, i + 5).map(id => ctx.read("ladderQueue", "nodes", [id])));
+      for (const [, , power, xp, , lane, cardTier] of rows)
+        if (power && lane === tier + (solo ? 3 : 0)) others.push({ power, xp, cardTier });
+    }
+  }
+  return ladderWindow(team, rating.xp, status.rules, others);
+}
+
+export async function ladderReplay(ctx, groupId, index) {
+  const { addresses: d, read, chainId, client } = ctx;
+  ladderCheck(ladderConfigured(d), "Ladder is unavailable");
+  const group = await read("ladderArena", "group", [groupId]);
+  ladderCheck([3, 4].includes(group.count) && [0, 1].includes(index) && index < Math.floor(group.count / 2),
+    "Unknown match");
+  const source = group.source, request = group.requestId;
+  ladderCheck([d.random, ...(d.randomHistory ?? [])].some(a => ladderSame(a, source)), "Unknown original source");
+  ladderCheck(group.seed > 0n, "Waiting for the original seed");
+  const [future, selected, recorded, linked, paired, rules] = await Promise.all([
+    read("random", "futureRequests", [request], source), read("random", "selectedEntropy", [request], source),
+    read("random", "seedOf", [request], source), read("ladderArena", "groupFor", [source, request]),
+    read("ladderArena", "paired", [groupId]), read("ladderQueue", "rules", [group.version]),
+  ]);
+  const [block, hash] = selected;
+  ladderCheck(ladderSame(future[0], d.ladderArena) && linked === groupId && block >= future[1], "Unexpected ladder request");
+  const seed = ladderSeed(chainId, source, d.ladderArena, request, block, hash);
+  ladderCheck(seed === recorded && seed === group.seed, "Seed mismatch");
+  const header = await client.getBlock({ blockNumber: block });
+  ladderCheck(ladderSame(header?.hash, hash), "Selected block mismatch");
+  const order = ladderPairing(seed, groupId, group.count, group.weights).map(i => group.tickets[i]);
+  ladderCheck(paired.every((id, i) => id === order[i]), "Pairing mismatch");
+  const raw = await Promise.all(order.slice(index * 2, index * 2 + 2).map(id => read("ladderArena", "ticket", [id])));
+  const [a, b] = raw.map(ladderCards);
+  const solo = Boolean(a.cardTier);
+  ladderCheck(solo === Boolean(b.cardTier) && (!solo || Math.abs(a.cardTier - b.cardTier) <= rules.soloTierGap) &&
+    Math.max(a.power, b.power) * 10000 <= Math.min(a.power, b.power) * rules.bandBps, "Incompatible ladder cards");
+  ladderCheck(a.tier === b.tier && a.stake === b.stake && a.stake === ladderStakes(rules)[a.tier], "Stake mismatch");
+  const replay = replayLadder(seed, groupId, index, a.genes, b.genes, rules);
+  const result = await read("ladderQueue", "replay", [[seed, groupId, BigInt(index)], raw[0].genes, raw[1].genes, group.version]);
+  ladderCheck(result.score === replay.score && result.permutation === replay.permutation &&
+    result.powerA === a.power && result.powerB === b.power &&
+    replay.left.power === a.power && replay.right.power === b.power &&
+    result.lanes.every((score, lane) => (replay.lanes[lane]?.result ?? 0) === score), "Battle mismatch");
+  return { solo, groupId, index, seed, order, a, b, rules, replay, source, request, block, hash, target: future[1],
+    version: group.version, season: group.season, settled: Boolean(group.settled & (1 << index)) };
+}
+
+import { stringToHex as stakingKey, keccak256 as stakingHash } from "viem";
+
+// Keep the spendable token balance separate. A missing read never creates eligibility.
+export async function readStake(read, player, timestamp) {
+  const [active, [pending, unlockAt], delay, paused] = await Promise.all([
+    read("staking", "activeStake", [player]),
+    read("staking", "pendingUnstake", [player]),
+    read("staking", "unstakeDelay"),
+    read("staking", "paused"),
+  ]);
+  return {
+    active: BigInt(active), pending: BigInt(pending), unlockAt: BigInt(unlockAt),
+    delay: Number(delay), paused,
+    claimable: BigInt(pending) > 0n && BigInt(timestamp) >= BigInt(unlockAt),
+  };
+}
+
+// Check the live route before authorizing new spending. Exit and collection never depend on this route.
+export async function readStakeDeposit(read, addresses, source, player) {
+  const { celery, staking, coreUpgradeManager, gateway, gameplayRegistry } = addresses;
+  if (!celery || !staking || !coreUpgradeManager || !gateway || !gameplayRegistry || source !== 7)
+    throw Error("Incomplete staking configuration. Refresh the deployment.");
+  const names = ["ext.staking", "celery", "gateway", "gameplayRegistry"].map(name => stakingKey(name, { size: 32 }));
+  const [modules, registered, manager, token, kind, collector, paused, gatewayPaused, balance, allowance, budget] = await Promise.all([
+    read("coreUpgradeManager", "moduleAddresses", [names]),
+    read("coreUpgradeManager", "registeredProxy", [staking]),
+    read("staking", "coreUpgradeManager"),
+    read("staking", "celery"),
+    read("staking", "coreKind"),
+    read("gameplayRegistry", "extraCollector", [source]),
+    read("staking", "paused"),
+    read("gateway", "paused"),
+    read("celery", "balanceOf", [player]),
+    read("celery", "allowance", [player, gateway]),
+    read("gateway", "additionalCollectorAllowance", [player, staking]),
+  ]);
+  const equal = (a, b) => String(a).toLowerCase() === b.toLowerCase();
+  if (!registered || !equal(manager, coreUpgradeManager) || !equal(token, celery) || !equal(collector, staking) ||
+      !equal(kind, stakingHash(stakingKey("celery.core.staking.v1"))) ||
+      ![staking, celery, gateway, gameplayRegistry].every((expected, i) => equal(modules[i], expected)))
+    throw Error("Staking does not match Core or the current Gateway route. Check the deployment.");
+  if (paused || gatewayPaused) throw Error("Staking deposits are paused. Exits and withdrawals remain available.");
+  return { balance: BigInt(balance), allowance: BigInt(allowance), budget: BigInt(budget) };
+}
+
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
@@ -111,12 +522,16 @@ export const CONTRACT_KEYS = [
 ];
 // Identity metadata is optional for ordinary gameplay; the task reads its live adapter.
 const GAME_CONTRACT_KEYS = CONTRACT_KEYS.filter((key) => key !== "gate" && key !== "registry");
-export const OPTIONAL_CONTRACT_KEYS = ["settlementQueue", "wheel", "wheelStatistics", "attributes", "controllerManager", "coreUpgradeManager", "tasks", "vault", "gameplayRegistry", "celMarket", "arena", "arenaRandom", "arenaVrf", "season", "battleRules", "ladderBook"];
+export const OPTIONAL_CONTRACT_KEYS = ["staking", "settlementQueue", "wheel", "wheelStatistics", "attributes", "controllerManager", "coreUpgradeManager", "tasks", "vault", "gameplayRegistry", "celMarket", "ladderArena", "ladderQueue",
+];
 const REGISTRY = "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F";
 const MAX = (1n << 256n) - 1n;
 const definition = (required, optional = []) => ({ required, optional });
 export const OPERATIONS = {
   approveToken: definition(["asset", "spender", "amountUnits"], ["celMarketAddress"]),
+  stake: definition(["amountUnits"]),
+  requestUnstake: definition(["amountUnits"]),
+  claimUnstaked: definition([]),
   setAdditionalCollectorAllowance: definition(["collector", "amountUnits"]),
   approveNft: definition(["tokenId"], ["approved"]),
   forceReleaseExternalLock: definition(["tokenId"]),
@@ -170,22 +585,16 @@ export const OPERATIONS = {
   spin: definition(["stakeUnits"], ["minBaseRewardUnits", "expectedConfigVersion", "expectedFeePolicyVersion", "maxKeeperFeeWei"]),
   spinBatch: definition(["stakeUnits", "count"], ["minBaseRewardUnits", "expectedConfigVersion", "expectedFeePolicyVersion", "maxKeeperFeeWei"]),
   claimNative: definition([], ["to"]),
-  setArenaLockApproval: definition(["approved"]),
-  createChallenge: definition(["tokenIds"], ["expectedRevisions", "expiry", "opponent", "expectedTier", "maxFeeUnits"]),
-  acceptChallenge: definition(["challengeId", "tokenIds"], ["expectedRevisions", "expectedTier", "maxFeeUnits"]),
-  cancelChallenge: definition(["challengeId"]),
-  settleMatch: definition(["matchId"]),
-  refundMatch: definition(["matchId"]),
-  claimCredit: definition(["source"], ["account"]),
-  proposeSeasonRoot: definition(["seasonId", "tier", "root", "count"], ["confirmMismatch"]),
-  challengeSeasonRoot: definition(["seasonId", "tier", "kind", "index"], ["leaves", "proofs"]),
-  finalizeSeason: definition(["seasonId", "tier"]),
-  claimSeasonReward: definition(["seasonId", "tier", "index", "xp"], ["player", "proof"]),
-  donateSeasonPool: definition(["tier", "amountUnits"]),
+  setLadderLockApproval: definition(["approved"]),
+  joinLadder: definition(["tokenIds", "expectedRevisions", "ladderTier", "ladderGames", "expiry", "maxBudgetUnits", "expectedTerms", "maxKeeperFeeWei"]),
+  stopLadder: definition(["ticketId"]),
+  retryLadderUnlock: definition(["ticketId"]),
+  claimLadder: definition([]),
 };
 // Read-only planning commands (no signing, no state change).
 export const PLANNERS = ["plan", "queue", "advise"];
-const ARENA_OPERATIONS = new Set(["setArenaLockApproval", "createChallenge", "acceptChallenge", "cancelChallenge", "settleMatch", "refundMatch", "claimCredit", "proposeSeasonRoot", "challengeSeasonRoot", "finalizeSeason", "claimSeasonReward", "donateSeasonPool"]);
+const ARENA_OPERATIONS = new Set([
+]);
 const QUEUED_FINISH = { requestMint: "finishMint(uint256)", requestUnifiedReforge: "finishReforge(uint256)",
   requestUpgrade: "finishUpgrade(uint256)", requestTierUpgrade: "finishTierUpgrade(uint256)",
   requestMerge: "finishMerge(uint256)", spin: "finishSpin(uint256)", spinBatch: "finishSpin(uint256)" };
@@ -214,7 +623,7 @@ export async function stepGasEstimate(ctx, step, op) {
   }
   if (estimate <= 0n) return { status: "unavailable", blockNumber: ctx.blockNumber, gasPriceWei: price,
     reason: "RPC returned an invalid gas estimate." };
-  const queuedEntry = step.method === op && QUEUED_OPERATIONS.has(op);
+  const queuedEntry = (step.method === op && QUEUED_OPERATIONS.has(op)) || (op === "joinLadder" && step.method === "join");
   const candidate = queuedEntry ? (estimate * 120n + 99n) / 100n + 50_000n : null;
   const recommended = candidate !== null && candidate <= BAW_MAX_GAS_LIMIT ? candidate : null;
   return { status: "estimated", blockNumber: ctx.blockNumber, estimateGasUnits: estimate,
@@ -227,10 +636,6 @@ export async function stepGasEstimate(ctx, step, op) {
       : "Gas and price are estimates, not guaranteed costs; dependent steps need a fresh prepare after their prerequisite.",
   };
 }
-const GATED = new Set([
-  // The development-only arena retains its existing admission rule.
-  "createChallenge", "acceptChallenge",
-]);
 export class AgentError extends Error {
   constructor(code, message, details) {
     super(message);
@@ -335,7 +740,7 @@ export async function freeStandardOffer(ctx, checkIn) {
     nextSource: !eligible ? "none" : holderCredits > 0n ? "holder"
       : streakCredits == null ? null : streakCredits > 0n ? "streak"
       : inviteFreeCredits == null ? null : inviteFreeCredits > 0n ? "invite" : "automatic",
-    note: "Used and limit count only global task 40 claims today, even if unused. One Standard card per request can be free. Priority is task 40 (expires at UTC midnight), task 41 (no expiry), invitation (no expiry), then the once-per-address automatic waiver. Only the automatic waiver uses a normal slot or credit. The holder claim cap never blocks an existing reward or the automatic waiver. Keeper fee and gas still apply.",
+    note: "Used and limit count only global task 40 claims today, even if unused. One Standard card per request can be free. Priority is task 40 (expires at UTC midnight), task 41 (no expiry), invitation (no expiry), then the once-per-address automatic waiver. Only the automatic waiver uses a normal slot or credit. The task 40 claim cap never blocks an existing reward or the automatic waiver. Keeper fee and gas still apply.",
   };
 }
 const mayHaveReward = (offer) => offer?.nextSource == null || ["holder", "streak", "invite"].includes(offer.nextSource);
@@ -435,7 +840,10 @@ export async function taskEligibility(ctx, day, state, selected) {
     const current = task === 40 ? holder : streak;
     return { task, ...DRAW_TASKS[task], claimed: current?.claimed ?? false, eligible: current?.eligible ?? false,
       unavailable: !current, selfAttested: false, countsForAllowance: false,
-      ...(task === 40 ? { holderThresholdWei: holderThreshold } : { streakStatus: checkIn }) };
+      ...(task === 40 ? { holderThresholdWei: holderThreshold, ...(ctx.staking ? {
+        name: "CEL staking reward",
+        verification: "Meet the active stake threshold at claim time. A claim uses one global daily place even if the draw goes unused.",
+      } : {}) } : { streakStatus: checkIn }) };
   })];
 }
 const popcount = (v) => {
@@ -567,7 +975,7 @@ export function validateInput(command, input) {
       "cursor",
       "limit",
       "scope",
-      "matchIds",
+      "ladderTier", "ladderGames", "ladderGroupId", "ladderMatchIndex",
     ],
     plan: [
       "baseUrl",
@@ -575,8 +983,6 @@ export function validateInput(command, input) {
       "roundId",
       "budget",
       "wheelStakeUnits",
-      "arena",
-      "matchIds",
       "maxTokens",
       "mintRequestIds",
       "reforgeRequestIds",
@@ -591,8 +997,6 @@ export function validateInput(command, input) {
       "roundId",
       "budget",
       "wheelStakeUnits",
-      "arena",
-      "matchIds",
       "maxSteps",
       "maxTokens",
       "mintRequestIds",
@@ -667,8 +1071,7 @@ export function validateInput(command, input) {
   if (input.operation === "approveToken" && input.spender === "wheel")
     must(input.asset === "celery", "INPUT", "Wheel only accepts CELERY approvals");
   const bits = {
-    challengeId: 256, matchId: 256, seasonId: 32, index: 32, count: 32, xp: 32,
-    tier: 8, expectedTier: 8,
+    count: 32, ladderTier: 8, ladderGames: 8, ladderGroupId: 64, ladderMatchIndex: 8, ticketId: 64,
     roundId: 32,
     quantity: 32,
     creditQuantity: 256,
@@ -724,7 +1127,6 @@ export function validateInput(command, input) {
     "taskIds",
     "quantities",
     "tokenIds",
-    "matchIds",
     "mintRequestIds",
     "reforgeRequestIds",
     "upgradeRequestIds",
@@ -747,7 +1149,6 @@ export function validateInput(command, input) {
       if (
         [
           "tokenIds",
-          "matchIds",
           "mintRequestIds",
           "reforgeRequestIds",
           "upgradeRequestIds",
@@ -770,39 +1171,17 @@ export function validateInput(command, input) {
       "INPUT",
       "tokenIds must be unique",
     );
-  for (const k of ["tier", "expectedTier"])
-    if (input[k] !== undefined) must(Number(input[k]) < 4, "INPUT", `${k} must be 0..3`);
-  if (input.maxFeeUnits !== undefined && ARENA_OPERATIONS.has(input.operation))
-    must(BigInt(input.maxFeeUnits) > 0n, "INPUT", "maxFeeUnits must be positive");
-  if (input.source !== undefined) must(["arena", "season"].includes(input.source), "INPUT", "source must be arena or season");
   const bytes32 = (v) => typeof v === "string" && /^0x[\da-fA-F]{64}$/.test(v);
-  const proofShape = (v) => Array.isArray(v) && v.length <= 32 && v.every(bytes32);
-  if (input.root !== undefined) must(bytes32(input.root), "INPUT", "root must be bytes32");
-  if (input.proof !== undefined) must(proofShape(input.proof), "INPUT", "proof must contain at most 32 bytes32 siblings");
-  if (input.kind !== undefined) {
-    const sizes = { order: [2, 2], leaf: [1, 1], empty: [0, 1] };
-    must(Object.hasOwn(sizes, input.kind), "INPUT", "kind must be order, leaf or empty");
-    const [leaves, proofs] = sizes[input.kind];
-    must(Array.isArray(input.leaves ?? []) && (input.leaves ?? []).length === leaves &&
-      Array.isArray(input.proofs) && input.proofs.length === proofs && input.proofs.every(proofShape),
-      "INPUT", "leaves/proofs lengths must match kind");
-    for (const row of input.leaves ?? []) {
-      object(row, "leaf");
-      must(Object.keys(row).length === 2 && Object.hasOwn(row, "player") && Object.hasOwn(row, "xp"), "INPUT", "leaf requires only player and xp");
-      address(row.player, "leaf.player"); uint(row.xp, "leaf.xp", 32);
-    }
+  if (input.expectedTerms !== undefined) must(bytes32(input.expectedTerms), "INPUT", "expectedTerms must be bytes32");
+  if (input.ladderGames !== undefined || input.ladderTier !== undefined) {
+    must(input.ladderTier !== undefined && Number(input.ladderTier) <= 2, "INPUT", "ladderTier must be 0, 1 or 2");
+    must([1, 3, 5].includes(Number(input.ladderGames)), "INPUT", "ladderGames must be 1, 3 or 5");
+    must(input.from && [1, 3].includes(input.tokenIds?.length) &&
+      new Set(input.tokenIds.map(BigInt)).size === input.tokenIds.length && input.tokenIds.every(id => BigInt(id) > 0n),
+      "INPUT", "A ladder quote requires from and one tokenId (1v1) or three distinct tokenIds in lane order (3v3)");
   }
-  if (["createChallenge", "acceptChallenge"].includes(input.operation) && input.tokenIds !== undefined)
-    must(input.tokenIds.length === 3, "INPUT", "arena requires three distinct tokenIds");
-  if (input.arena !== undefined) {
-    object(input.arena, "arena");
-    for (const [key, value] of Object.entries(input.arena)) {
-      must(["create", "accept", "keeper", "maxFeeUnits"].includes(key), "INPUT", `Unsupported arena field ${key}`);
-      if (key === "create" || key === "keeper") must(typeof value === "boolean", "INPUT", `arena.${key} must be boolean`);
-      if (key === "maxFeeUnits") must(raw(value, "arena.maxFeeUnits") > 0n, "INPUT", "arena.maxFeeUnits must be positive");
-      if (key === "accept") array(value, "arena.accept").forEach((id) => must(uint(id, "challengeId") > 0n, "INPUT", "challengeId must be positive"));
-    }
-  }
+  if (input.ladderMatchIndex !== undefined)
+    must(input.ladderGroupId !== undefined && Number(input.ladderMatchIndex) <= 1, "INPUT", "Use ladderGroupId with index 0 or 1");
   if (input.scope !== undefined)
     must(
       ["owned", "all"].includes(input.scope),
@@ -842,6 +1221,8 @@ export function validateInput(command, input) {
         "INPUT",
         "Unlimited approval is unsupported",
       );
+    if (["stake", "requestUnstake"].includes(input.operation))
+      must(BigInt(input.amountUnits) > 0n && BigInt(input.amountUnits) < MAX, "INPUT", "Use a positive, exact CEL amount");
     if (input.operation === "claimTasks") {
       must(new Set(input.taskIds.map(Number)).size === input.taskIds.length,
         "INPUT", "taskIds must contain unique task IDs");
@@ -892,8 +1273,7 @@ export function validateInput(command, input) {
         );
   }
   for (const k of [
-    "challengeId",
-    "matchId",
+    "ticketId", "ladderGroupId",
     "roundId",
     "quantity",
     "tokenId",
@@ -1195,17 +1575,16 @@ export async function loadContext(input) {
     must(tokenFields.some((f) => f.name === field && f.type === type), "ABI", `Stale TokenState ABI: ${field} ${type} required`);
   must(tokenFields[1]?.name === "recycleUntil" && tokenFields.slice(-10).map((f) => f.name).join(",") === "externalLocked,lockedAt,genesChangedAt,attackMultiplierBps,defenseMultiplierBps,speedMultiplierBps,tierChangedAt,battleAttackOffset,battleDefenseOffset,battleSpeedOffset" &&
     tokenFields.find((f) => f.name === "traits")?.components?.some((f) => f.name === "genes" && f.type === "uint64"), "ABI", "Stale mechanicsVersion4 TokenState/Traits layout");
-  if (deployment.arena != null) {
-    for (const key of ["arena", "season", "battleRules"])
-      must(deployment[key] != null && Array.isArray(abis[key]), "ABI", `Arena deployment requires ${key} and its public ABI`);
+  if (deployment.ladderArena != null || deployment.ladderQueue != null ||
+      deployment.ladderStartBlock != null || deployment.ladderFeeSource != null) {
+    must(ladderConfigured(deployment), "DEPLOYMENT", "Incomplete ladder deployment");
     for (const [key, name, n] of [
-      ["arena", "createChallenge", 6], ["arena", "acceptChallenge", 5], ["arena", "getMatch", 1],
-      ["arena", "recordOf", 2], ["arena", "finalRecord", 2], ["arena", "previewPlayer", 2], ["arena", "creditOf", 1],
-      ["arena", "currentSeason", 0], ["arena", "isFrozen", 1], ["arena", "ladderOpen", 0], ["arena", "lockKeyOf", 2],
-      ["season", "proposeSeasonRoot", 4], ["season", "challengeSeasonRoot", 6], ["season", "finalizeSeason", 2],
-      ["season", "claimSeasonReward", 6], ["season", "claimCredit", 1], ["season", "donate", 2], ["season", "seasonInfo", 2], ["season", "pot", 2],
-      ["battleRules", "config", 0], ["battleRules", "lineup", 1], ["battleRules", "xpUpdate", 1], ["battleRules", "battleSpecVersion", 0], ["battleRules", "tokenBattleData", 2],
-    ]) must(abis[key].some((f) => f.type === "function" && f.name === name && f.inputs.length === n), "ABI", `Stale arena ABI: ${key}.${name}/${n}`);
+      ["ladderArena", "join", 6], ["ladderArena", "stop", 1], ["ladderArena", "claim", 0],
+      ["ladderArena", "retryUnlock", 1], ["ladderArena", "claimable", 1], ["ladderArena", "ticket", 1],
+      ["ladderArena", "terms", 2], ["ladderArena", "currentTickets", 1],
+      ["ladderQueue", "rating", 3], ["ladderQueue", "laneStatus", 1], ["ladderQueue", "preview", 2], ["ladderQueue", "replay", 4],
+    ]) must(abis[key]?.some(f => f.type === "function" && f.name === name && f.inputs.length === n),
+      "ABI", `Stale ABI: ${key}.${name}`);
   }
   const mintRequest = abis.mint.find((f) => f.type === "function" && f.name === "getRequest");
   must(mintRequest?.outputs?.[0]?.components?.some((f) => f.name === "extraMask" && f.type === "uint8"),
@@ -1270,6 +1649,9 @@ export async function loadContext(input) {
     must(!Object.entries(addresses).some(([other, addr]) => other !== key && same(addr, value)),
       "DEPLOYMENT", "Optional contract address must differ from every other contract");
   }
+  if (addresses.staking || deployment.stakingSource != null)
+    must(addresses.staking && addresses.coreUpgradeManager && addresses.gameplayRegistry && deployment.stakingSource === 7,
+      "DEPLOYMENT", "Staking requires Core, the GameplayRegistry and source 7");
   for (const key of ["gate", "registry"]) {
     try {
       const value = address(deployment[key], `deployment.${key}`);
@@ -1333,12 +1715,15 @@ export async function loadContext(input) {
     marketHistory: historicalMarkets.map((item) => item.address),
     celMarketHistory: historicalCelMarkets,
     randomHistory: historicalRandom.map((item) => item.address),
+    ladderFeeSource: deployment.ladderFeeSource,
+    ladderStartBlock: deployment.ladderStartBlock,
     historicalGameplay: historicalGameplay.filter((item) => !addresses[item.role] || !same(item.address, addresses[item.role])),
     chainId,
     baseUrl: direct ? null : base.origin,
     connectionMode: direct ? "direct-rpc" : "site",
     mechanicsVersion: deployment.mechanicsVersion,
     candidateVersion: deployment.configVersion,
+    stakingSource: deployment.stakingSource,
     invites: addresses.invites,
     // Older deployments expose these two State getters on the Rules proxy.
     rulesConfigAddress: deployment.rulesEngine ? addresses.rules : addresses.rulesState,
@@ -1460,14 +1845,6 @@ export async function loadContext(input) {
   links.push(["random", "settlementQueue", "settlementQueue"], ["settlementQueue", "random", "random"]);
   if (abis.mint.some((f) => f.type === "function" && f.name === "settlementQueue" && f.inputs.length === 0))
     links.push(["mint", "settlementQueue", "settlementQueue"]);
-  if (ctx.arena) {
-    for (const field of ["celery", "nft", "rules", "treasury", "season", "battleRules"])
-      links.push(["arena", field, field]);
-    links.push(["arena", "coordinator", ctx.arenaRandom ? "arenaRandom" : "arenaVrf"]);
-    for (const field of ["arena", "celery", "treasury", "battleRules"]) links.push(["season", field, field]);
-    if (ctx.ladderBook) links.push(["arena", "ladderBook", "ladderBook"], ["ladderBook", "arena", "arena"], ["ladderBook", "battleRules", "battleRules"]);
-    must(Number(await ctx.read("battleRules", "battleSpecVersion")) === 2, "MECHANICS", "Expected tiered battleSpecVersion2");
-  }
 
   for (const k of ["mint", "reforge", "fusion", "market", "upgrade"])
     for (const field of [
@@ -1957,7 +2334,7 @@ async function packInfo(ctx, tier) {
     ctx.read("rules", "initialSetWeights", [Number(tier)]).catch(() => null),
     ctx.read("rules", "packHoldThreshold", [Number(tier)]),
   ]);
-  return { tier: Number(tier), name: ["Standard", "Advanced", "Premium"][Number(tier)], regularUsd: { raw: regularUsd, formatted: formatUnits(regularUsd, 18) }, holdThreshold: money(ctx, "celery", holdThreshold), initialSetWeightsBps };
+  return { tier: Number(tier), name: ["Standard", "Advanced", "Premium"][Number(tier)], regularUsd: { raw: regularUsd, formatted: formatUnits(regularUsd, 18) }, holdThreshold: money(ctx, "celery", holdThreshold), eligibilityBasis: ctx.staking ? "activeStake" : "walletBalance", initialSetWeightsBps };
 }
 export async function treasurySources(ctx) {
   // Treasury's FeeSource enum differs from Gateway policy IDs. Read a bounded
@@ -1978,7 +2355,6 @@ export async function treasurySources(ctx) {
   return rows;
 }
 async function identityGate(ctx, scope = "task") {
-  if (scope === "arena") return ctx.arena ? ctx.read("arena", "gate").catch(() => null) : null;
   if (ctx.tasks) return ctx.read("tasks", "agentGate").catch(() => null);
   return ctx.addresses?.gate ?? null;
 }
@@ -1988,6 +2364,13 @@ async function agentEligibility(ctx, scope = "task") {
   const source = await identityGate(ctx, scope);
   if (!source || same(source, zeroAddress)) return false;
   return ctx.read("gate", "isEligible", [ctx.from], source).catch(() => null);
+}
+
+function playerLadder(ctx) {
+  const addresses = { ...ctx.addresses, ladderStartBlock: ctx.ladderStartBlock,
+    ladderFeeSource: ctx.ladderFeeSource, randomHistory: ctx.randomHistory };
+  must(ladderConfigured(addresses), "LADDER_UNAVAILABLE", "Paid ladder is unavailable on this deployment");
+  return { ...ctx, addresses };
 }
 
 export async function inspect(ctx, input) {
@@ -2130,7 +2513,7 @@ export async function inspect(ctx, input) {
       allowance,
       remaining: shared.remaining,
       extraDrawCredits: { bought: drawCredits[0], remaining: drawCredits[1], consumed: creditsConsumed, expiresAt: (BigInt(day) + 1n) * 86400n,
-        note: "Purchased credits expire at UTC midnight and still require payment for cards. The consumed counter advances the shared discount sequence and includes holder, streak and invitation draws." },
+        note: "Purchased credits expire at UTC midnight and still require payment for cards. The consumed counter advances the shared discount sequence and includes task 40, streak and invitation draws." },
       tasks: accountTasks,
       extra,
       extraAllowance,
@@ -2146,6 +2529,18 @@ export async function inspect(ctx, input) {
         totalBeforeRoundLimit: BigInt(shared.remaining) + BigInt(drawCredits[1]),
         note: "Task slots are also subject to the selected round's wallet limit; supply and availability can change." },
     };
+    if (ctx.staking) {
+      const [position, budget] = await Promise.all([
+        readStake(ctx.read, ctx.from, ctx.timestamp),
+        ctx.read("gateway", "additionalCollectorAllowance", [ctx.from, ctx.staking]),
+      ]);
+      result.account.staking = {
+        address: ctx.staking, active: money(ctx, "celery", position.active), pending: money(ctx, "celery", position.pending),
+        unlockAt: position.unlockAt, claimable: position.claimable, delaySeconds: position.delay,
+        depositsPaused: position.paused, moduleAllowance: money(ctx, "celery", budget),
+        note: "Only active stake counts for task 40, pack access and NFT fees. Requesting an exit removes those benefits immediately. Collect the full pending amount after the cooldown. No yield or automatic transfer.",
+      };
+    }
     result.account.streakStatus = accountTasks[0]?.streakStatus;
     result.account.freeStandardOffer = await freeStandardOffer(ctx, result.account.streakStatus);
     const gatewayAllowance = await ctx.read("celery", "allowance", [ctx.from, ctx.addresses.gateway]);
@@ -2300,7 +2695,9 @@ export async function inspect(ctx, input) {
   const marketFeeSchedule = await ctx.read("market", "feeSchedule");
   result.marketFees = { version: await ctx.read("market", "feeScheduleVersion"), threshold1: money(ctx, "celery", marketFeeSchedule[0]), threshold2: money(ctx, "celery", marketFeeSchedule[1]),
     baseBps: marketFeeSchedule[2], tier1Bps: marketFeeSchedule[3], tier2Bps: marketFeeSchedule[4],
-    note: "NFT market only: each party is charged separately. Orders save the schedule; each party's balance is checked at settlement." };
+    eligibilityBasis: ctx.staking ? "activeStake" : "walletBalance",
+    note: ctx.staking ? "NFT orders save the schedule. Buyer and seller pay according to their own active stake at settlement."
+      : "NFT market only: each party is charged separately. Orders save the schedule; each party's balance is checked at settlement." };
   result.feePolicies = await Promise.all(Object.entries(ROUTED_FEES).filter(([module]) => module !== "wheel" || ctx.wheel).map(async ([module, spec]) => {
     const [version, burnBps, wheelBps] = await ctx.read("gateway", "currentFeePolicy", [spec.gatewaySource]);
     return { module, gatewaySource: spec.gatewaySource, treasurySource: spec.treasurySource, version, burnBps, wheelBps,
@@ -2308,14 +2705,19 @@ export async function inspect(ctx, input) {
       ...(module === "wheel" ? { wheelShare: "retained-in-pool" } : {}) };
   }));
   if (ctx.wheel) result.wheel = publicWheel(await wheelOverview(ctx));
-  if (ctx.arena) {
-    const view = await arenaOverview(ctx, input);
-    result.arena = view.arena;
-    result.season = view.season;
-    result.matches = view.matches;
-    result.arenaDiscovery = view.discovery;
-    if (result.account) result.account.arena = view.account;
-  } else if (input.matchIds?.length) throw new AgentError("ARENA_UNAVAILABLE", "This deployment has no arena");
+  if (ctx.ladderArena || input.ladderGames !== undefined || input.ladderGroupId !== undefined) {
+    const ladder = playerLadder(ctx);
+    result.ladder = { arena: ctx.ladderArena, queue: ctx.ladderQueue, feeSource: ctx.ladderFeeSource,
+      status: await ladderStatus(ladder, input.ladderGames === undefined ? undefined : input.tokenIds?.length === 1) };
+    if (input.ladderGames !== undefined) {
+      const quote = await ladderQuote(ladder, input.tokenIds.map(BigInt), Number(input.ladderGames), Number(input.ladderTier), result.ladder.status);
+      const window = await ladderPreview(ladder, quote.team, result.ladder.status, quote.tier).catch(() => null);
+      result.ladder.quote = { ...quote, window, expectedTerms: quote.terms.digest, expectedRevisions: quote.revisions,
+        maxBudgetUnits: quote.budget, maxKeeperFeeWei: quote.keeper.maxWei, latestExpiry: quote.terms.end - 1n };
+    }
+    if (input.ladderGroupId !== undefined)
+      result.ladder.replay = await ladderReplay(ladder, BigInt(input.ladderGroupId), Number(input.ladderMatchIndex ?? 0));
+  }
   result.upgrade = {
     feeSource: 3,
     feesBySourceQuality: await Promise.all(
@@ -2424,152 +2826,7 @@ const savedBattleMultipliers = n => n.attackMultiplierBps
   ? [Number(n.attackMultiplierBps), Number(n.defenseMultiplierBps), Number(n.speedMultiplierBps)] : undefined;
 const savedBattleOffsets = n => [Number(n.battleAttackOffset ?? 0), Number(n.battleDefenseOffset ?? 0), Number(n.battleSpeedOffset ?? 0)];
 const tokenBattleStats = n => tierBattleStats(n.traits.genes, Number(n.traits.setTier), savedBattleMultipliers(n), savedBattleOffsets(n));
-export function battleLineup(genes, cfg) {
-  const cards = genes.map((g) => decodeGenes(g, 6553));
-  const syn = Math.min(Number(cfg.synCap),
-    (cards.every((c) => c.element === cards[0].element) ? Number(cfg.resBonus) : 0) +
-    (new Set(cards.map((c) => c.dominant)).size === 3 ? Number(cfg.roleBonus) : 0));
-  const pEff = cards.map((c) => Math.floor(c.P * (1000 + syn) / 1000));
-  return { syn, pEff, R: pEff.reduce((a, b) => a + b, 0) };
-}
 const battleHash = (...values) => BigInt(keccak256(encodeAbiParameters(values.map(() => ({ type: "uint256" })), values.map(BigInt))));
-const elementAdj = (a, b) => ((b - a) & 3) === 1 ? 50 : ((a - b) & 3) === 1 ? -50 : 0;
-const tri = (a, b) => a.wS * b.wA + a.wA * b.wD + a.wD * b.wS - a.wA * b.wS - a.wD * b.wA - a.wS * b.wD;
-// CeleryArena.sol:69 REFUND_GRACE = 1 hours; no ABI getter exists, so mirror the constant. refundMatch needs
-// block.timestamp >= acceptedAt + REFUND_DELAY + REFUND_GRACE (CeleryArena.sol:377).
-const ARENA_REFUND_GRACE = 3600n;
-const arenaRefundAt = async (ctx, m) => BigInt(m.acceptedAt) + BigInt(await ctx.read("arena", "REFUND_DELAY")) + ARENA_REFUND_GRACE;
-export function battleSettle(seed, id, A, B, cfg) {
-  const la = battleLineup(A, cfg), lb = battleLineup(B, cfg);
-  const permIdx = Number(battleHash(seed, id, 0) % 6n);
-  const perm = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]][permIdx];
-  const duels = A.map((g, i) => {
-    const a = decodeGenes(g, 6553), j = perm[i], b = decodeGenes(B[j], 6553), t = BigInt(tri(a, b));
-    const force = (p, delta, el, side) => BigInt(p) * (1000000n + delta / 10n) * BigInt(1000 + el) *
-      (1000n + battleHash(seed, id, 1, i, side) % 1201n - BigInt(cfg.sigma));
-    const fa = force(la.pEff[i], t, elementAdj(a.element, b.element), 0), fb = force(lb.pEff[j], -t, elementAdj(b.element, a.element), 1);
-    return fa > fb ? 1 : fa < fb ? -1 : 0;
-  });
-  return { sum: duels.reduce((a, b) => a + b, 0), permIdx, duels, synA: la.syn, synB: lb.syn, RA: la.R, RB: lb.R };
-}
-const battleTier = (xp, cfg) => cfg.tierMinXp.findLastIndex((v) => Number(xp) >= Number(v));
-export function battleXP(x, cfg) {
-  const table = [5000, 6401, 7597, 8490, 9091, 9468, 9693, 9825, 9901];
-  const hand = Math.trunc(2 * Number(cfg.handPoints) * (x.RA - x.RB) / (x.RA + x.RB));
-  const D = Math.max(-800, Math.min(800, x.xpA - x.xpB + hand)), abs = Math.abs(D), j = Math.floor(abs / 100);
-  const e = j === 8 ? table[8] : table[j] + Math.floor((table[j + 1] - table[j]) * (abs % 100) / 100);
-  const EA = BigInt(D >= 0 ? e : 10000 - e), SA = [10000n, 0n, 5000n][x.result], weightBps = [10000, 5000, 2500][x.pairIdx];
-  const after = (xp, games, life, actual, expected) => {
-    let delta = BigInt(games < Number(cfg.firstGames) ? cfg.kFirst : cfg.kFactor) * BigInt(weightBps) * (actual - expected) / 100000000n;
-    if (delta > 0n) delta = delta * BigInt(Math.min(Number(cfg.lowGamesM), life)) / BigInt(cfg.lowGamesM);
-    return Math.max(Number(cfg.xpFloor), Math.min(Number(cfg.xpCeiling), xp + Number(delta)));
-  };
-  const xpA2 = after(x.xpA, x.gamesA, x.lifeB, SA, EA), xpB2 = after(x.xpB, x.gamesB, x.lifeA, 10000n - SA, 10000n - EA);
-  return { EA, xpA2, xpB2, dA: xpA2 - x.xpA, dB: xpB2 - x.xpB, tierA2: battleTier(xpA2, cfg), tierB2: battleTier(xpB2, cfg), weightBps };
-}
-const bandOk = (a, b, cfg) => a * 1000 <= b * Number(cfg.bandPermille) && b * 1000 <= a * Number(cfg.bandPermille);
-async function battleConfig(ctx) {
-  return ctx.battleConfig ??= await ctx.read("battleRules", "config");
-}
-async function arenaPlayer(ctx, player = ctx.from) {
-  const seasonId = Number(await ctx.read("arena", "currentSeason"));
-  const p = struct(await ctx.read("arena", "previewPlayer", [seasonId, player]), ["record", "busy", "recordSeason"]);
-  return { ...p.record, seasonId, activeMatch: BigInt(p.busy), recordSeason: Number(p.recordSeason) };
-}
-const finalRecord = (r) => struct(r, ["xp", "tier", "games", "distinct", "tierGames", "tierDistinct", "qualified", "exists"]);
-const seasonReward = (index, n, amount) => n === 0 || index >= n ? 0n : BigInt(amount) / (BigInt(n) * BigInt(n + 1) / 2n) * BigInt(n - index);
-const seasonPaid = (n, amount) => n === 0 ? 0n : BigInt(amount) / (BigInt(n) * BigInt(n + 1) / 2n) * (BigInt(n) * BigInt(n + 1) / 2n);
-const seasonLeaf = (ctx, s, t, i, player, xp) => keccak256(keccak256(encodeAbiParameters(
-  ["uint256", "address", "uint32", "uint8", "uint32", "address", "uint32"].map((type) => ({ type })),
-  [BigInt(ctx.chainId), ctx.addresses.season, Number(s), Number(t), Number(i), player, Number(xp)],
-)));
-const merkleNode = (a, b) => keccak256(`${a}${b.slice(2)}`);
-const merkleDepth = (n) => Math.max(1, Math.ceil(Math.log2(Math.max(1, n))));
-function seasonProofValid(h, i, proof, root, n) {
-  if (i < 0 || i >= n || proof.length !== merkleDepth(n)) return false;
-  for (const sibling of proof) { h = i % 2 ? merkleNode(sibling, h) : merkleNode(h, sibling); i = Math.floor(i / 2); }
-  return same(h, root);
-}
-function seasonTree(ctx, s, t, leaves) {
-  const depth = merkleDepth(leaves.length), levels = [leaves.map((r, i) => r === null ? zeroHash : seasonLeaf(ctx, s, t, i, r.player, r.xp))];
-  while (levels[0].length < 2 ** depth) levels[0].push(zeroHash);
-  for (let d = 0; d < depth; d++) {
-    const row = levels[d], next = [];
-    for (let i = 0; i < row.length; i += 2) next.push(merkleNode(row[i], row[i + 1]));
-    levels.push(next);
-  }
-  return { root: levels.at(-1)[0], leaves, proof: (index) => levels.slice(0, -1).map((level, d) => level[Math.floor(index / 2 ** d) ^ 1]) };
-}
-async function seasonFile(ctx, s, t) {
-  try {
-    const file = await fetchJSON(new URL(`/api/arena/seasons/${s}/tiers/${t}`, ctx.baseUrl));
-    must(file.schema === "arena-season-v2" && Number(file.chainId) === ctx.chainId && same(file.seasonContract, ctx.addresses.season) &&
-      Number(file.seasonId) === s && Number(file.tier) === t && Array.isArray(file.leaves) && file.leaves.length === Number(file.n) && file.leaves.length <= 100000,
-      "BAD_PROOF", "Season file domain or count mismatch");
-    must(file.leaves.every((r, i) => r === null || (Number(r.index) === i && /^0x[\da-fA-F]{40}$/.test(r.player) && Number.isSafeInteger(Number(r.xp)) && Number(r.xp) >= 0 && Number(r.xp) < 2 ** 32)), "BAD_PROOF", "Malformed season leaves");
-    const tree = seasonTree(ctx, s, t, file.leaves);
-    must(same(tree.root, file.root), "BAD_PROOF", "Season file root does not match reconstructed leaves");
-    return tree;
-  } catch (e) {
-    if (e instanceof AgentError && e.code === "BAD_PROOF") throw e;
-    throw new AgentError("DA_UNAVAILABLE", "Complete season tree data is unavailable; no proof can be inferred from a root", { reason: errorInfo(e).message });
-  }
-}
-async function arenaLogs(ctx, name, args, fromBlock = 0n, key = "arena") {
-  return ctx.client.getLogs({ address: ctx.addresses[key], event: ctx.abis[key].find((e) => e.type === "event" && e.name === name), args, fromBlock, toBlock: ctx.blockNumber, strict: true });
-}
-async function replaySeasonTree(ctx, s, t, count) {
-  // Discover participants from initialization events, then anchor final records to the frozen block.
-  // A partial event history cannot masquerade as a complete tree: count must equal qualifiedCount.
-  const logs = await arenaLogs(ctx, "PlayerSeasonInitialized", { seasonId: s });
-  const players = [...new Set(logs.map((e) => e.args.player.toLowerCase()))];
-  const leaves = [];
-  for (const player of players) {
-    const r = finalRecord(await ctx.read("arena", "finalRecord", [s, player]));
-    if (r.exists && r.qualified && Number(r.tier) === t && await ctx.read("arena", "isQualified", [s, t, player])) leaves.push({ player, xp: Number(r.xp) });
-  }
-  must(leaves.length === Number(count), "DA_UNAVAILABLE", "Event history does not cover the qualified player count");
-  leaves.sort((a, b) => b.xp - a.xp || sortBig(BigInt(a.player), BigInt(b.player)));
-  return seasonTree(ctx, s, t, leaves);
-}
-async function battleTokenData(ctx, token) {
-  return struct(await ctx.read("battleRules", "tokenBattleData", [ctx.addresses.nft, token]), ["effectiveGenes", "changedAt"]);
-}
-async function matchPreview(ctx, id, m) {
-  const cfg = await battleConfig(ctx), feeRaw = BigInt(await ctx.read("arena", "feeOfTier", [Number(m.matchTier)]));
-  const locks = await Promise.all(m.tokenIds.map(async (token) => {
-    const lock = struct(await ctx.read("nft", "externalLockOf", [token]), ["locked", "lockKey", "revision", "locker"]);
-    return lock.locked && same(lock.locker, ctx.addresses.arena) && same(lock.lockKey, await ctx.read("arena", "lockKeyOf", [id, token]));
-  }));
-  if (!locks.every(Boolean)) return { preview: true, lockLost: true, feeRaw, refunds: [{ account: m.challenger, amount: feeRaw }, { account: m.acceptor, amount: feeRaw }] };
-  const genes = await Promise.all(m.tokenIds.map(async (token) => (await battleTokenData(ctx, token)).effectiveGenes));
-  const result = battleSettle(await ctx.read("arena", "seedOf", [id]), id, genes.slice(0, 3), genes.slice(3), cfg);
-  const [a, b, lifeA, lifeB, fundsOnly] = await Promise.all([
-    ctx.read("arena", "recordOf", [Number(m.seasonId), m.challenger]), ctx.read("arena", "recordOf", [Number(m.seasonId), m.acceptor]),
-    ctx.read("arena", "lifetimeGames", [m.challenger]), ctx.read("arena", "lifetimeGames", [m.acceptor]), ctx.read("arena", "isFrozen", [Number(m.seasonId)]),
-  ]);
-  const xp = fundsOnly ? { xpA2: Number(a.xp), xpB2: Number(b.xp), dA: 0, dB: 0, tierA2: Number(a.tier), tierB2: Number(b.tier), weightBps: 10000 >> Number(m.pairIdx) } :
-    battleXP({ xpA: Number(a.xp), xpB: Number(b.xp), gamesA: Number(a.games), gamesB: Number(b.games), lifeA: Number(lifeA), lifeB: Number(lifeB),
-      RA: result.RA, RB: result.RB, pairIdx: Number(m.pairIdx), result: result.sum > 0 ? 0 : result.sum < 0 ? 1 : 2 }, cfg);
-  const payout = 2n * feeRaw * BigInt(result.sum === 0 ? cfg.drawBps : cfg.winnerBps) / 10000n;
-  return { preview: true, note: "Snapshot preview; execution state and freezing time may change", ...result, xp, xpBeforeCh: Number(a.xp), xpBeforeAcc: Number(b.xp), feeRaw, fundsOnly,
-    poolSeason: fundsOnly ? Number(await ctx.read("arena", "currentSeason")) : Number(m.seasonId),
-    winner: result.sum === 0 ? null : result.sum > 0 ? m.challenger : m.acceptor, payout, toPool: 2n * feeRaw - payout * (result.sum === 0 ? 2n : 1n) };
-}
-
-async function creditClaimInfo(ctx, source, account, amount) {
-  const data = encodeFunctionData({ abi: ctx.abis[source], functionName: "claimCredit", args: [account] });
-  let gas = 80000n, gasSource = "fallback";
-  try { gas = await ctx.client.estimateGas({ account: ctx.from, to: ctx.addresses[source], data, blockNumber: ctx.blockNumber }); gasSource = "RPC estimate"; } catch {}
-  const result = { estimatedGasUnits: String(gas), gasSource, worthClaiming: null };
-  try {
-    const price = BigInt(await ctx.client.getGasPrice()), gasWei = gas * price;
-    result.estimatedGasWei = String(gasWei);
-    result.warning = "CELERY/native gas comparison is unavailable without a market price.";
-  } catch (e) { result.warning = `Gas estimate unavailable: ${errorInfo(e).message}`; }
-  return result;
-}
-
 function genesView(n, maximumUses) {
   let genes = null;
   // Burned history and historic mocks can have zero genes; never use them as a lineup.
@@ -2581,136 +2838,6 @@ function genesView(n, maximumUses) {
     externalLocked: Boolean(n.externalLocked), genesChangedAt: n.genesChangedAt ?? 0,
     rerollsLeft: Math.max(0, maximumUses - Number(n.rerollsUsed)) };
 }
-export function arenaLineups(tokens, cfg, opponent = null, topN = 3) {
-  const order = (a, b) => b.battleGenes.P - a.battleGenes.P || sortBig(BigInt(a.tokenId), BigInt(b.tokenId));
-  const usable = tokens.filter((t) => t.usable && t.battleGenes &&
-    (!opponent || t.battleChangedAt !== undefined && BigInt(t.battleChangedAt) < BigInt(opponent.createdAt))).sort(order);
-  const selected = new Map(usable.slice(0, 30).map((t) => [String(t.tokenId), t])), protectedIds = new Set();
-  for (const [field, count] of [["element", 4], ["dominant", 3]]) for (let value = 0; value < count; value++) {
-    const group = usable.filter((t) => t.battleGenes[field] === value);
-    group.slice(0, 6).forEach((t) => selected.set(String(t.tokenId), t));
-    group.slice(0, 2).forEach((t) => protectedIds.add(String(t.tokenId)));
-  }
-  for (const t of [...selected.values()].sort(order).reverse()) {
-    if (selected.size <= 40) break;
-    if (!protectedIds.has(String(t.tokenId))) selected.delete(String(t.tokenId));
-  }
-  const candidates = [...selected.values()].sort((a, b) => sortBig(BigInt(a.tokenId), BigInt(b.tokenId))), lineups = [];
-  const rank = (a, b) => b.R - a.R || b.syn - a.syn || (() => {
-    for (let i = 0; i < 3; i++) { const d = sortBig(BigInt(a.tokenIds[i]), BigInt(b.tokenIds[i])); if (d) return d; } return 0;
-  })();
-  for (let i = 0; i < candidates.length - 2; i++) for (let j = i + 1; j < candidates.length - 1; j++) for (let k = j + 1; k < candidates.length; k++) {
-    const cards = [candidates[i], candidates[j], candidates[k]], result = battleLineup(cards.map((t) => t.battleGenesRaw), cfg);
-    if (opponent && !bandOk(result.R, opponent.R, cfg)) continue;
-    lineups.push({ tokenIds: cards.map((t) => String(t.tokenId)), ...result, elements: cards.map((t) => t.battleGenes.element), dominant: cards.map((t) => t.battleGenes.dominant) });
-    lineups.sort(rank);
-    if (lineups.length > topN) lineups.pop();
-  }
-  return { candidateIds: candidates.map((t) => String(t.tokenId)), lineups };
-}
-async function discoverArena(ctx, explicit = [], all = false) {
-  const fromBlock = ctx.blockNumber > DISCOVERY_WINDOW_BLOCKS ? ctx.blockNumber - DISCOVERY_WINDOW_BLOCKS : 0n;
-  const found = [], errors = [];
-  for (const [name, args] of [["ChallengeCreated", all ? {} : { challenger: ctx.from }], ["MatchRequested", { acceptor: ctx.from }]]) {
-    try { found.push(...await arenaLogs(ctx, name, args, fromBlock)); } catch (e) { errors.push(errorInfo(e).message); }
-  }
-  found.sort((a, b) => sortBig(BigInt(b.blockNumber ?? 0), BigInt(a.blockNumber ?? 0)) || Number(b.logIndex ?? 0) - Number(a.logIndex ?? 0));
-  const recent = [...new Set(found.map((e) => String(e.args.id)))].slice(0, 50);
-  const active = ctx.from ? BigInt(await ctx.read("arena", "activeMatch", [ctx.from])) : 0n;
-  const ids = [...new Set([...recent, ...explicit.map(BigInt), ...(active > 0n ? [active] : [])].map(String))];
-  const matches = await Promise.all(ids.map(async (id) => ({ id, ...await ctx.read("arena", "getMatch", [BigInt(id)]) })));
-  return { status: errors.length ? "partial" : "available", fromBlock, toBlock: ctx.blockNumber, limit: 50, errors, matches };
-}
-const qualificationGap = (r, cfg) => ({ games: Math.max(0, Number(cfg.minGames) - Number(r.games)), distinct: Math.max(0, Number(cfg.minDistinct) - Number(r.distinct)),
-  tierGames: Math.max(0, Number(cfg.minTierGames) - Number(r.tierGames[Number(r.tier)])), tierDistinct: Math.max(0, Number(cfg.minTierDistinct) - Number(r.tierDistinct[Number(r.tier)])) });
-async function arenaOverview(ctx, input) {
-  const cfg = await battleConfig(ctx), current = Number(await ctx.read("arena", "currentSeason"));
-  const result = { arena: { ...cfg, entryFeesRaw: cfg.entryFees.map(String), xpRange: [cfg.xpFloor, cfg.xpCeiling],
-    linearCurve: "floor(distributable / (n*(n+1)/2)) * (n-index)", configHash: await ctx.read("battleRules", "configHash"),
-    open: await ctx.read("arena", "ladderOpen"), currentSeason: current, seasonEnd: await ctx.read("arena", "seasonEnd", [current]) }, season: [] };
-  for (const s of current === 0 ? [0] : [current, current - 1]) for (let tier = 0; tier < 4; tier++) {
-    const info = await ctx.read("season", "seasonInfo", [s, tier]), accrued = BigInt(await ctx.read("arena", "accrued", [s, tier]));
-    const row = { seasonId: s, tier, ...info, accrued, effectivePool: BigInt(info.pot) + accrued, qualifiedCount: await ctx.read("arena", "qualifiedCount", [s, tier]),
-      challengeDeadline: Number(info.status) === 1 ? BigInt(info.proposedAt) + BigInt(await ctx.read("season", "challengeWindow")) : null,
-      claimRecoveryAt: Number(info.status) === 2 && BigInt(info.bond) > 0n ? BigInt(info.finalizedAt) + BigInt(await ctx.read("season", "claimGrace")) : null,
-      proposalTimeoutAt: Number(info.status) === 0 ? BigInt(await ctx.read("arena", "seasonEnd", [s])) + BigInt(await ctx.read("arena", "graceWindow")) + BigInt(await ctx.read("season", "proposalTimeout")) : null };
-    if (Number(info.status) === 2 && ctx.from) try {
-      const tree = await seasonFile(ctx, s, tier);
-      must(same(tree.root, info.root) && tree.leaves.length === Number(info.n), "BAD_PROOF", "File does not match finalized root");
-      const index = tree.leaves.findIndex((r) => r && same(r.player, ctx.from));
-      if (index >= 0) Object.assign(row, { index, claimed: await ctx.read("season", "isClaimed", [s, tier, index]), rewardUnits: String(seasonReward(index, Number(info.n), info.distributable)) });
-    } catch (e) { row.rewardDiscovery = errorInfo(e); }
-    result.season.push(row);
-  }
-  const discovery = await discoverArena(ctx, input.matchIds ?? []);
-  result.matches = discovery.matches;
-  result.discovery = { ...discovery, matches: undefined };
-  if (ctx.from) {
-    const p = await arenaPlayer(ctx), tier = Number(p.tier);
-    result.account = { celeryAllowanceToArena: money(ctx, "celery", await ctx.read("celery", "allowance", [ctx.from, ctx.arena])),
-      credit: money(ctx, "celery", await ctx.read("arena", "creditOf", [ctx.from])), seasonCredit: money(ctx, "celery", await ctx.read("season", "credit", [ctx.from])),
-      openChallenges: discovery.matches.filter((m) => Number(m.status) === 1 && same(m.challenger, ctx.from)),
-      pendingMatches: discovery.matches.filter((m) => [2, 3].includes(Number(m.status))), activeMatch: p.activeMatch,
-      season: { id: p.seasonId, ...p, feeRaw: String(await ctx.read("arena", "feeOfTier", [tier])), qualificationGap: qualificationGap(p, cfg),
-        nextPromotionXP: tier < 3 ? Number(cfg.tierMinXp[tier + 1]) : null, nextDemotionXP: tier > 0 ? Number(cfg.tierMinXp[tier]) - 1 : null } };
-  }
-  return result;
-}
-// An external lock bumps the token revision, invalidating any market listing of that card.
-async function listedWarning(ctx, tokenIds) {
-  const listed = [];
-  for (const id of tokenIds) {
-    try { if (await ctx.read("market", "isListed", [BigInt(id)])) listed.push(String(id)); } catch { /* market unreadable: no warning */ }
-  }
-  return listed.length ? `LISTED_CARD: token ${listed.join(", ")} is listed on the market; entering a match locks it and its revision change invalidates the listing` : null;
-}
-async function arenaAdvice(ctx, inventory) {
-  const cfg = await battleConfig(ctx), player = await arenaPlayer(ctx), open = await ctx.read("arena", "ladderOpen");
-  const selected = arenaLineups(inventory.tokens, cfg), discovery = await discoverArena(ctx, [], true), opponents = [];
-  const assumptions = ["Model estimates, not outcome guarantees; ratio table from design 3.6 (sigma=600), with average element and archetype corrections",
-    "The +/-5 percentage-point range and matchup corrections are heuristic, not statistical confidence intervals; expected XP omits draw probability",
-    "Pairing and noise are random; estimates use visible genes and do not predict the VRF seed", "Inventory is limited by maxTokens; candidates are pruned to at most 40 before enumerating triples"];
-  if (open && player.activeMatch === 0n) for (const m of discovery.matches.filter((m) => Number(m.status) === 1 && !same(m.challenger, ctx.from))) {
-    if (Number(m.seasonId) !== player.seasonId || ctx.timestamp >= BigInt(m.expiry) || Number(m.matchTier) !== Number(player.tier) || ((Number(m.flags) & 1) && !same(m.acceptor, ctx.from))) continue;
-    const rival = await ctx.read("arena", "recordOf", [Number(m.seasonId), m.challenger]);
-    if (Number(rival.tier) !== Number(player.tier) || Math.abs(Number(rival.xp) - Number(player.xp)) > Number(cfg.ratingWindow)) continue;
-    const genes = await Promise.all(m.tokenIds.slice(0, 3).map(async (id) => (await battleTokenData(ctx, id)).effectiveGenes)), R = battleLineup(genes, cfg).R;
-    const choices = arenaLineups(inventory.tokens, cfg, { ...m, R }).lineups;
-    for (const l of choices) { const w = await listedWarning(ctx, l.tokenIds); if (w) l.warnings = [w]; }
-    const lifeA = Number(await ctx.read("arena", "lifetimeGames", [ctx.from])), lifeB = Number(await ctx.read("arena", "lifetimeGames", [m.challenger]));
-    const pairIdx = Number(await ctx.read("arena", "pairCount", [player.seasonId, ctx.from, m.challenger]));
-    if (pairIdx >= Number(cfg.pairCap)) continue;
-    for (const lineup of choices) {
-      const ratio = Math.max(lineup.R, R) / Math.min(lineup.R, R);
-      const strong = ratio < 1.05 ? 0.522 : ratio < 1.10 ? 0.570 : 0.598;
-      const cards = lineup.tokenIds.map((id) => inventory.tokens.find((t) => String(t.tokenId) === id).battleGenes), rivals = genes.map((g) => decodeGenes(g, 6553));
-      const correction = cards.reduce((sum, c) => sum + rivals.reduce((v, r) => v + elementAdj(c.element, r.element) / 1000 + tri(c, r) / 10000000, 0), 0) / 9;
-      const probability = Math.max(0, Math.min(1, (lineup.R >= R ? strong : 1 - strong) + correction));
-      const outcomes = [0, 1, 2].map((result) => battleXP({ xpA: Number(player.xp), xpB: Number(rival.xp), RA: lineup.R, RB: R,
-        gamesA: Number(player.games), gamesB: Number(rival.games), lifeA, lifeB, pairIdx, result }, cfg));
-      Object.assign(lineup, { modelEstimate: true, winProbabilityRange: [Math.max(0, probability - 0.05), Math.min(1, probability + 0.05)],
-        assumptions, xpOutcomes: outcomes.map((x, i) => ({ result: ["win", "loss", "draw"][i], xp: x.xpA2, delta: x.dA, tier: x.tierA2, nextFeeRaw: String(cfg.entryFees[x.tierA2]) })),
-        expectedXpDelta: probability * outcomes[0].dA + (1 - probability) * outcomes[1].dA });
-    }
-    opponents.push({ challengeId: m.id, R, xp: rival.xp, lineups: choices });
-  }
-  const genesReforge = [];
-  const maxReforges = Number(await ctx.read("rules", "maxReforges"));
-  for (const token of inventory.tokens.filter((t) => t.usable && t.genes && t.rerollsUsed < maxReforges).slice(0, 3)) {
-    genesReforge.push({ tokenId: String(token.tokenId), basePower: token.genes.P, basePowerUnchanged: true, effectivePowerMayChange: true, synRangePermille: [0, Math.min(Number(cfg.synCap), Number(cfg.resBonus) + Number(cfg.roleBonus))],
-      quotes: await Promise.all([0, 1, 2].map(async (gmask) => {
-        const mask = (1 << Number(token.capacity)) - 1 | (gmask & 1 ? 0x38 : 0) | (gmask & 2 ? 0x40 : 0);
-        const [fee, rulesVersion] = await ctx.read("reforge", "quoteUnifiedReforge", [token.tokenId, mask, false]);
-        return { mask, fee: money(ctx, "celery", fee), rulesVersion };
-      })),
-      note: "Base P and saved T growth stay fixed; changing weights may change effective P. Genes and affix reforges share the current limit" });
-  }
-  for (const l of selected.lineups) { const w = await listedWarning(ctx, l.tokenIds); if (w) l.warnings = [w]; }
-  return { ...selected, lineups: open && player.activeMatch === 0n ? selected.lineups : [], opponents, genesReforge, player,
-    qualificationGap: qualificationGap(player, cfg), assumptions, modelEstimate: true,
-    ...(!open ? { skipped: "LADDER_CLOSED" } : player.activeMatch > 0n ? { skipped: "PLAYER_BUSY" } : {}) };
-}
-
 export async function prepare(ctx, input) {
   must(
     ctx.from && same(ctx.from, input.from),
@@ -2783,7 +2910,7 @@ export async function prepare(ctx, input) {
     steps.push(step);
     return step;
   };
-  const payApproval = async (asset, spender, amount, isGateway = false) => {
+  const payApproval = async (asset, spender, amount, isGateway = false, snapshot) => {
     if (asset === "bnb") {
       const balance = BigInt(await ctx.client.getBalance({ address: ctx.from, blockNumber: ctx.blockNumber }));
       must(balance >= amount, "INSUFFICIENT_BALANCE", "Insufficient BNB balance; gas is additional");
@@ -2792,12 +2919,12 @@ export async function prepare(ctx, input) {
     }
     if (isGateway && amount === 0n) return;
     must(
-      BigInt(await ctx.read(asset, "balanceOf", [ctx.from])) >= amount,
+      BigInt(snapshot?.balance ?? await ctx.read(asset, "balanceOf", [ctx.from])) >= amount,
       "INSUFFICIENT_BALANCE",
       `Insufficient ${asset} balance; ${asset === "celery" && ctx.celMarket ? "inspect CELERY sell orders with includeCelMarket and buy with BNB on Market" : "funding must reach the user's wallet"}`,
     );
     const allowance = BigInt(
-      await ctx.read(asset, "allowance", [ctx.from, spender]),
+      snapshot?.allowance ?? await ctx.read(asset, "allowance", [ctx.from, spender]),
     );
     (details.payments ||= []).push({
       ...money(ctx, asset, amount),
@@ -2884,14 +3011,8 @@ export async function prepare(ctx, input) {
       `${label} is below the user's minimum; do not relax it`,
     );
   // Ordinary operations do not consult an identity adapter.
-  const isAgent = GATED.has(op) ? await agentEligibility(ctx, "arena") : null;
-  if (ARENA_OPERATIONS.has(op)) must(ctx.arena && ctx.season && ctx.battleRules, "ARENA_UNAVAILABLE", "This deployment has no complete arena");
-  if (GATED.has(op))
-    must(
-      isAgent,
-      "INELIGIBLE_AGENT",
-      "The deployment gate rejected from for this new business action",
-    );
+  // The player build never gates an ordinary move on an identity adapter.
+  let isAgent = null;
   const id = input.tokenId === undefined ? undefined : BigInt(input.tokenId);
   switch (op) {
     case "listCelery": {
@@ -2948,169 +3069,54 @@ export async function prepare(ctx, input) {
       add("nft", "forceReleaseExternalLock", [id]);
       break;
     }
-    case "setArenaLockApproval": {
-      const current = await ctx.read("nft", "externalLockApprovals", [ctx.from, ctx.addresses.arena]);
-      details.lockApproval = { operator: ctx.addresses.arena, current, approved: input.approved,
-        note: "Lock-only permission; it does not authorize NFT transfers. Revoking does not prevent releasing existing locks." };
-      if (current !== input.approved) add("nft", "setExternalLockApproval", [ctx.addresses.arena, input.approved]);
+    case "setLadderLockApproval": {
+      const ladder = playerLadder(ctx);
+      if (input.approved) await checkLadderBindings(ladder);
+      const operator = ctx.addresses.ladderArena;
+      const approved = await ctx.read("nft", "externalLockApprovals", [ctx.from, operator]);
+      details.approval = { operator, approved, requested: input.approved,
+        note: "Persistent lock permission for this operator. Revoking blocks future locks and leaves current locks in place." };
+      if (approved !== input.approved) add("nft", "setExternalLockApproval", [operator, input.approved]);
       break;
     }
-    case "createChallenge":
-    case "acceptChallenge": {
-      must(await ctx.read("arena", "ladderOpen"), "LADDER_CLOSED", "LADDER is closed to new entries");
-      const player = await arenaPlayer(ctx), cfg = await battleConfig(ctx), tier = Number(player.tier);
-      pin("expectedTier", tier);
-      must(player.activeMatch === 0n, "PLAYER_BUSY", "Exit the active match before entering another season or match");
-      const charge = BigInt(await ctx.read("arena", "feeOfTier", [tier])), maximum = BigInt(input.maxFeeUnits ?? charge);
-      must(charge <= maximum, "FEE_TOO_HIGH", "Current tier fee exceeds maxFeeUnits; do not silently increase the budget");
-      reprepareInput.maxFeeUnits = String(maximum);
-      const ids = input.tokenIds.map(BigInt);
-      must(ids.length === 3 && new Set(ids.map(String)).size === 3 && ids.every((id) => id > 0n && id < 1n << 40n), "INPUT", "Three distinct uint40 card IDs required");
-      const tokens = await Promise.all(ids.map((id) => owned(id))), revisions = tokens.map((n) => BigInt(n.revision));
-      pin("expectedRevisions", revisions);
-      must(Number(await ctx.read("arena", "dailyCount", [ctx.from, Number(ctx.timestamp / 86400n)])) < Number(await ctx.read("arena", "dailyCap")), "DAILY_CAP", "Daily arena admission cap reached");
-      const lineup = battleLineup(tokens.map((n) => tokenBattleStats(n).effectiveGenes), cfg);
-      details.arena = { player, ...lineup, fee: money(ctx, "celery", charge), expectedTier: tier, maxFeeUnits: String(maximum) };
-      const lockApproved = await ctx.read("nft", "externalLockApprovals", [ctx.from, ctx.addresses.arena]);
-      details.arena.lockApproval = { operator: ctx.addresses.arena, approved: lockApproved,
-        note: "Lock-only permission; it cannot transfer NFTs and can be revoked independently." };
-      if (!lockApproved) add("nft", "setExternalLockApproval", [ctx.addresses.arena, true], "lock-approval");
-      if (op === "createChallenge") {
-        const opponent = input.opponent === undefined ? zeroAddress : address(input.opponent, "opponent");
-        must(!same(opponent, ctx.from), "SELF_MATCH", "Cannot challenge yourself");
-        const exp = BigInt(input.expiry ?? 0), end = BigInt(await ctx.read("arena", "seasonEnd", [player.seasonId]));
-        must(exp === 0n || (exp > ctx.timestamp && exp <= end && exp <= ctx.timestamp + 7n * 86400n && exp < 1n << 40n), "INVALID_EXPIRY", "expiry must be future, within seven days and this season");
-        await payApproval("celery", ctx.addresses.arena, charge);
-        add("arena", op, [ids, revisions, exp, opponent, tier, maximum]);
+    case "joinLadder": {
+      const ids = input.tokenIds.map(BigInt), games = Number(input.ladderGames);
+      const q = await ladderQuote(playerLadder(ctx), ids, games, Number(input.ladderTier));
+      pin("expectedTerms", q.terms.digest);
+      pin("expectedRevisions", q.revisions);
+      capFee(q.budget, "maxBudgetUnits");
+      const expiry = BigInt(input.expiry);
+      must(expiry > ctx.timestamp && expiry < q.terms.end, "INPUT", "Expiry must be in the future and before season end");
+      must(!q.blocked, "LADDER_CLOSED", q.blocked);
+      must(q.next === "join", "LADDER_APPROVAL", `Missing ladder ${q.next} permission. Inspect and authorize it separately.`);
+      const maximum = capFee(q.keeper.quotedWei, "maxKeeperFeeWei", q.keeper.maxWei);
+      await payApproval("bnb", ctx.addresses.ladderArena, maximum);
+      details.keeperFee = { ...q.keeper, maxWei: maximum,
+        note: "Entry pays the Keeper for all selected games at the effective gas price. Excess BNB returns immediately. The fee is non-refundable even if no match forms. Wallet network gas is separate." };
+      details.ladder = { ...q, keeper: details.keeperFee, expiry,
+        note: (q.solo ? "One card locks for 1v1." : "Three cards lock for 3v3.") +
+          " Random opponents must match the format and stake. Committed matches can lose the stake and cannot be cancelled. Keeper timing influences the selected block." +
+          (games + q.otherGames > q.dailyRemaining ? " Both formats share today’s limit. The full Keeper fee applies even if the ticket closes at the daily cap." : "") };
+      add("ladderArena", "join", [ladderSlots(ids), ladderSlots(q.revisions), games, expiry, q.terms.digest, q.tier],
+        "main", ctx.addresses.ladderArena, maximum);
+      break;
+    }
+    case "stopLadder":
+    case "retryLadderUnlock":
+    case "claimLadder": {
+      const both = await ladderStatus(playerLadder(ctx));
+      const status = op === "claimLadder" ? both : ladderBoard(both, both.boards.solo.id === BigInt(input.ticketId));
+      details.ladder = status;
+      if (op === "claimLadder") {
+        must(status.claimable > 0n, "NOTHING_TO_CLAIM", "No ladder credit");
+        add("ladderArena", "claim", []);
       } else {
-        const challengeId = BigInt(input.challengeId), m = await ctx.read("arena", "getMatch", [challengeId]);
-        must(Number(m.status) === 1, "MATCH_STATE", "Challenge must be OPEN");
-        must(Number(m.seasonId) === player.seasonId, "WRONG_SEASON", "Challenge belongs to another season");
-        must(ctx.timestamp < BigInt(m.expiry), "EXPIRED", "Challenge has expired");
-        must(!same(m.challenger, ctx.from), "SELF_MATCH", "Cannot accept your own challenge");
-        must(!(Number(m.flags) & 1) || same(m.acceptor, ctx.from), "NOT_DIRECTED", "Challenge is directed to another player");
-        const rival = await ctx.read("arena", "recordOf", [Number(m.seasonId), m.challenger]);
-        must(tier === Number(m.matchTier) && Number(rival.tier) === tier, "WRONG_TIER", "Only the same current tier can match");
-        must(BigInt(await ctx.read("arena", "activeMatch", [m.challenger])) === challengeId, "PLAYER_BUSY", "Challenger's active match changed");
-        const changedAt = await Promise.all(ids.map(async (id) => (await battleTokenData(ctx, id)).changedAt));
-        must(changedAt.every((at) => BigInt(at) < BigInt(m.createdAt)), "CARD_TOO_NEW", "Battle attributes, including T upgrades, must predate the challenge");
-        must(Math.abs(Number(player.xp) - Number(rival.xp)) <= Number(cfg.ratingWindow), "OUT_OF_WINDOW", "XP is outside the matching window");
-        const rivalGenes = await Promise.all(m.tokenIds.slice(0, 3).map(async (id) => (await battleTokenData(ctx, id)).effectiveGenes));
-        must(bandOk(lineup.R, battleLineup(rivalGenes, cfg).R, cfg), "OUT_OF_BAND", "Lineup strength is outside the permitted band");
-        must(Number(await ctx.read("arena", "pairCount", [Number(m.seasonId), m.challenger, ctx.from])) < Number(cfg.pairCap), "PAIR_CAP", "Pair cap is shared across tiers");
-        details.challenge = m;
-        await payApproval("celery", ctx.addresses.arena, charge);
-        add("arena", op, [challengeId, ids, revisions, tier, maximum]);
-      }
-      break;
-    }
-    case "cancelChallenge":
-    case "settleMatch":
-    case "refundMatch": {
-      const matchId = BigInt(input.challengeId ?? input.matchId), m = await ctx.read("arena", "getMatch", [matchId]);
-      const status = op === "cancelChallenge" ? 1 : op === "refundMatch" ? 2 : 3;
-      must(Number(m.status) === status, "MATCH_STATE", `Match must have status ${status}`);
-      if (op === "cancelChallenge")
-        must(same(m.challenger, ctx.from) || ctx.timestamp >= BigInt(m.expiry) || Number(m.seasonId) !== Number(await ctx.read("arena", "currentSeason")) || !await ctx.read("arena", "ladderOpen"), "NOT_YET", "Only the challenger can cancel an unexpired, current-season OPEN match while LADDER is open");
-      if (op === "refundMatch") must(ctx.timestamp >= await arenaRefundAt(ctx, m), "NOT_YET", "Refund requires acceptedAt + 24 hours + 1 hour grace (25 hours)");
-      if (op === "settleMatch") details.settlementPreview = await matchPreview(ctx, matchId, m);
-      details.match = m;
-      add("arena", op, [matchId]);
-      break;
-    }
-    case "claimCredit": {
-      const source = input.source, account = address(input.account ?? ctx.from, "account");
-      const amount = BigInt(await ctx.read(source, source === "arena" ? "creditOf" : "credit", [account]));
-      must(amount > 0n, "NOTHING_TO_CLAIM", "No credit to claim");
-      details.claim = { account, ...money(ctx, "celery", amount), ...(await creditClaimInfo(ctx, source, account, amount)) };
-      add(source, "claimCredit", [account]);
-      break;
-    }
-    case "donateSeasonPool": {
-      const amount = BigInt(input.amountUnits), tier = Number(input.tier);
-      must(amount > 0n, "INPUT", "Donation must be positive raw CELERY units");
-      details.donation = { tier, seasonId: await ctx.read("arena", "currentSeason"), ...money(ctx, "celery", amount) };
-      await payApproval("celery", ctx.addresses.season, amount);
-      add("season", "donate", [tier, amount]);
-      break;
-    }
-    case "proposeSeasonRoot":
-    case "challengeSeasonRoot":
-    case "finalizeSeason":
-    case "claimSeasonReward": {
-      const s = Number(input.seasonId), t = Number(input.tier), info = await ctx.read("season", "seasonInfo", [s, t]);
-      const status = Number(info.status);
-      details.season = { seasonId: s, tier: t, ...info };
-      if (op === "proposeSeasonRoot") {
-        must(status === 0, "SEASON_STATE", "Season tier must have no root");
-        must(await ctx.read("arena", "isFrozen", [s]), "NOT_FROZEN", "Season must be frozen");
-        const count = Number(input.count), actual = Number(await ctx.read("arena", "qualifiedCount", [s, t]));
-        must(count === actual, "WRONG_COUNT", "count differs from qualifiedCount for this tier");
-        must(count >= Number(await ctx.read("season", "minQualified")), "NOT_ENOUGH_QUALIFIED", "Tier has too few qualified players");
-        must(!same(input.root, zeroHash), "INPUT", "root cannot be zero");
-        must(BigInt(info.pot) + BigInt(await ctx.read("arena", "accrued", [s, t])) > 0n, "NOTHING_TO_CLAIM", "Tier pool is empty");
-        try {
-          const tree = await replaySeasonTree(ctx, s, t, count);
-          details.rootCheck = { root: tree.root, matches: same(tree.root, input.root), source: "initialization events and frozen finalRecord" };
-          if (!details.rootCheck.matches) {
-            details.warnings = ["ROOT_MISMATCH: supplied root differs from the reconstructed tier ranking"];
-            must(input.confirmMismatch === true, "ROOT_MISMATCH", "Explicit confirmMismatch is required to propose this differing root", details.rootCheck);
-          }
-        } catch (e) {
-          if (e.code === "ROOT_MISMATCH") throw e;
-          details.rootCheck = { status: "DA_UNAVAILABLE", reason: errorInfo(e).message };
-          details.warnings = ["Local ranking unavailable; supplied root was not independently verified"];
-        }
-        const bond = BigInt(await ctx.read("season", "proposerBond"));
-        await payApproval("celery", ctx.addresses.season, bond);
-        add("season", op, [s, t, input.root, count]);
-      } else if (op === "challengeSeasonRoot") {
-        must(status === 1, "SEASON_STATE", "Tier root must be PROPOSED");
-        must(ctx.timestamp < BigInt(info.proposedAt) + BigInt(await ctx.read("season", "challengeWindow")), "CHALLENGE_CLOSED", "Challenge window has closed");
-        const kind = { order: 0, leaf: 1, empty: 2 }[input.kind], index = Number(input.index), leaves = input.leaves ?? [], proofs = input.proofs;
-        must(index < Number(info.n) && (kind !== 0 || index + 1 < Number(info.n)), "BAD_PROOF", "Index is outside occupied leaves");
-        must(proofs.every((proof, j) => seasonProofValid(kind === 2 ? zeroHash : seasonLeaf(ctx, s, t, index + j, leaves[j].player, leaves[j].xp), index + j, proof, info.root, Number(info.n))), "BAD_PROOF", "Proof does not match this tier's proposed root");
-        let fraud = kind === 2;
-        if (kind === 0) fraud = !(Number(leaves[0].xp) > Number(leaves[1].xp) || (Number(leaves[0].xp) === Number(leaves[1].xp) && BigInt(leaves[0].player) < BigInt(leaves[1].player)));
-        if (kind === 1) {
-          const row = leaves[0], xp = Number(row.xp);
-          fraud = same(row.player, zeroAddress) || xp < 600 || xp > 3000 || battleTier(xp, await battleConfig(ctx)) !== t;
-          if (!fraud) {
-            const r = finalRecord(await ctx.read("arena", "finalRecord", [s, row.player]));
-            fraud = !r.exists || !r.qualified || Number(r.xp) !== xp || Number(r.tier) !== t || !await ctx.read("arena", "isQualified", [s, t, row.player]);
-          }
-        }
-        must(fraud, "NO_FRAUD", "The proven leaves do not establish fraud");
-        details.fraudVerified = true;
-        add("season", op, [s, t, kind, index, leaves.map((r) => ({ player: r.player, xp: Number(r.xp) })), proofs]);
-      } else if (op === "finalizeSeason") {
-        must(status === 0 || status === 1 || (status === 2 && BigInt(info.bond) > 0n), "SEASON_STATE", "Tier is void or has already paid a reward");
-        if (status === 1) must(ctx.timestamp >= BigInt(info.proposedAt) + BigInt(await ctx.read("season", "challengeWindow")), "CHALLENGE_OPEN", "Wait until the challenge window closes");
-        else if (status === 2) must(ctx.timestamp >= BigInt(info.finalizedAt) + BigInt(await ctx.read("season", "claimGrace")), "CLAIM_GRACE_OPEN", "Wait until the unclaimed tier recovery deadline");
-        else {
-          must(await ctx.read("arena", "isFrozen", [s]), "NOT_FROZEN", "Season must be frozen");
-          const count = Number(await ctx.read("arena", "qualifiedCount", [s, t])), effectivePool = BigInt(info.pot) + BigInt(await ctx.read("arena", "accrued", [s, t]));
-          const timedOut = ctx.timestamp >= BigInt(await ctx.read("arena", "seasonEnd", [s])) + BigInt(await ctx.read("arena", "graceWindow")) + BigInt(await ctx.read("season", "proposalTimeout"));
-          must(count < Number(await ctx.read("season", "minQualified")) || effectivePool === 0n || timedOut, "SEASON_STATE", "Qualified nonempty tier requires a root proposal until its proposal timeout");
-        }
-        add("season", op, [s, t]);
-      } else {
-        must(status === 2, "SEASON_STATE", "Tier must be FINAL");
-        const index = Number(input.index), xp = Number(input.xp), player = address(input.player ?? ctx.from, "player");
-        must(!await ctx.read("season", "isClaimed", [s, t, index]), "ALREADY_CLAIMED", "Tier reward was already claimed");
-        let proof = input.proof;
-        if (proof === undefined) {
-          const tree = await seasonFile(ctx, s, t);
-          must(same(tree.root, info.root) && tree.leaves.length === Number(info.n), "BAD_PROOF", "Reconstructed season file differs from the finalized root");
-          proof = tree.proof(index);
-        }
-        must(seasonProofValid(seasonLeaf(ctx, s, t, index, player, xp), index, proof, info.root, Number(info.n)), "BAD_PROOF", "Reward proof does not bind this season, tier, index, player and XP");
-        const amount = seasonReward(index, Number(info.n), info.distributable);
-        must(amount > 0n, "NOTHING_TO_CLAIM", "Rank reward rounds to zero");
-        details.claim = { player, tier: t, ...money(ctx, "celery", amount) };
-        reprepareInput.proof = proof;
-        reprepareInput.player = player;
-        add("season", op, [s, t, index, player, xp, proof]);
+        must(status.id === BigInt(input.ticketId) && status.ticket && same(status.ticket.player, ctx.from),
+          "STATE_CHANGED", "Inspect the current ticket before preparing a ladder exit");
+        const retry = op === "retryLadderUnlock";
+        must(retry ? status.ticket.pendingUnlock > 0 : !status.ticket.pendingUnlock && !status.ticket.stopped,
+          "STATE_CHANGED", "This ticket no longer needs that action");
+        add("ladderArena", retry ? "retryUnlock" : "stop", [status.id]);
       }
       break;
     }
@@ -3230,6 +3236,37 @@ export async function prepare(ctx, input) {
       }
       break;
     }
+    case "stake":
+    case "requestUnstake":
+    case "claimUnstaked": {
+      must(ctx.staking, "STAKING_UNAVAILABLE", "Staking is not enabled in this deployment");
+      const position = await readStake(ctx.read, ctx.from, ctx.timestamp);
+      const amount = op === "claimUnstaked" ? position.pending : BigInt(input.amountUnits);
+      details.staking = {
+        address: ctx.staking, player: ctx.from, amount: money(ctx, "celery", amount),
+        activeBefore: money(ctx, "celery", position.active), pendingBefore: money(ctx, "celery", position.pending),
+        unlockAt: position.unlockAt, delaySeconds: position.delay,
+      };
+      if (op === "stake") {
+        const route = await readStakeDeposit(ctx.read, ctx.addresses, ctx.stakingSource, ctx.from);
+        await payApproval("celery", ctx.addresses.gateway, amount, true, route);
+        details.staking.moduleAllowance = money(ctx, "celery", route.budget);
+        details.staking.note = "CEL moves to the staking contract. No yield. Exits require a cooldown and a separate claim. The module budget is independent of the token allowance.";
+        if (route.budget < amount)
+          add("gateway", "setAdditionalCollectorAllowance", [ctx.staking, amount], "module-approval");
+        add("staking", op, [amount]);
+      } else if (op === "requestUnstake") {
+        must(position.pending === 0n, "UNSTAKE_PENDING", "Collect the pending exit first", details.staking);
+        must(amount <= position.active, "INSUFFICIENT_STAKE", "This exceeds the active stake", details.staking);
+        details.staking.activeAfter = money(ctx, "celery", position.active - amount);
+        details.staking.note = "Benefits fall immediately. The receipt provides the exact unlock timestamp. This exit cannot be cancelled.";
+        add("staking", op, [amount]);
+      } else {
+        must(position.claimable, "UNSTAKE_NOT_READY", "No matured exit is ready", details.staking);
+        add("staking", op, []);
+      }
+      break;
+    }
     case "setAdditionalCollectorAllowance": {
       const collector = address(input.collector, "collector");
       const amount = BigInt(input.amountUnits);
@@ -3304,13 +3341,16 @@ export async function prepare(ctx, input) {
         "Round is paused or outside its window",
       );
       details.pack = { tier: Number(r.packTier), name: ["Standard", "Advanced", "Premium"][Number(r.packTier)], qualityWeights: r.qualityWeights };
-      const [holdThreshold, holdBalance] = await Promise.all([
-        ctx.read("rules", "packHoldThreshold", [Number(r.packTier)]),
-        ctx.read("celery", "balanceOf", [ctx.from]),
-      ]);
+      const holdThreshold = Number(r.packTier) === 0 ? 0n : BigInt(await ctx.read("rules", "packHoldThreshold", [Number(r.packTier)]));
       details.pack.holdThreshold = money(ctx, "celery", holdThreshold);
-      details.pack.walletBalance = money(ctx, "celery", holdBalance);
-      must(BigInt(holdBalance) >= BigInt(holdThreshold), "PACK_LOCKED", `The wallet does not meet this pack's current CELERY holding requirement${ctx.celMarket ? "; inspect CELERY sell orders with includeCelMarket and buy with BNB on Market" : ""}`, details.pack);
+      if (holdThreshold > 0n) {
+        const eligible = ctx.staking ? await ctx.read("staking", "activeStake", [ctx.from])
+          : await ctx.read("celery", "balanceOf", [ctx.from]);
+        details.pack[ctx.staking ? "activeStake" : "walletBalance"] = money(ctx, "celery", eligible);
+        must(BigInt(eligible) >= holdThreshold, "PACK_LOCKED", ctx.staking
+          ? "Insufficient active stake for this pack. Only stake CEL with explicit user consent."
+          : `The wallet does not meet this pack's current CELERY holding requirement${ctx.celMarket ? ". Inspect CELERY sell orders with includeCelMarket and buy with BNB on Market" : ""}`, details.pack);
+      }
       const day = await ctx.read("mint", "currentDay");
       const [state, allowance, extraState, extraAllowance, attempts, credits] =
         await Promise.all([
@@ -3347,7 +3387,7 @@ export async function prepare(ctx, input) {
       must(BigInt(q.paidCredits) <= maxDrawCredits, "DRAW_CREDITS_EXCEEDED", "The draw needs more extra credits than authorized; inspect and decide again");
       reprepareInput.maxDrawCredits = String(maxDrawCredits);
       details.drawCredits = { required: Number(q.paidCredits), maximumAuthorized: String(maxDrawCredits),
-        note: "A claimed holder, streak or invitation reward adds one free Standard draw per request. Other cards use ordinary slots before purchased credits. Every card advances the daily discount sequence. Extra credits are consumed only up to the authorized maximum." };
+        note: "A claimed task 40, streak or invitation reward adds one free Standard draw per request. Other cards use ordinary slots before purchased credits. Every card advances the daily discount sequence. Extra credits are consumed only up to the authorized maximum." };
       // Card prices are paid in native BNB (msg.value). The contract re-quotes at execution, rejects if the
       // price moved above maxFeeWei, and refunds any value above the final quote in the same transaction.
       const bnb = BigInt(q.fee);
@@ -3663,7 +3703,7 @@ export async function prepare(ctx, input) {
         const settlement = marketSettlement(asset, price, charge, undefined, {
           sellerFeeBps: bps, feeScheduleVersion, sellerFeeCap: money(ctx, asset, maximum),
           minimumSellerProceeds: money(ctx, asset, maximum < price ? price - maximum : 1n),
-          note: "Seller fee is recalculated at settlement from the saved schedule and current CEL balance. The seller's confirmed maximum protects minimum proceeds.",
+          note: `Seller fee is recalculated at settlement from the saved schedule and current ${ctx.staking ? "active stake" : "CEL balance"}. The seller's confirmed maximum protects minimum proceeds.`,
         });
         return { token, settlement };
       });
@@ -3909,137 +3949,6 @@ export async function prepare(ctx, input) {
           ? `Only the first prerequisite is actionable. ${route} for that step only, verify its receipt, then re-run prepare with reprepareInput. Do not execute deferred calldata. CLI does not broadcast.`
           : `Plan only. ${route}, then verify receipt. CLI does not broadcast; simulation is a snapshot.`,
   };
-}
-
-async function arenaReceipt(ctx, { key, fn, a, tx, r, block, events, has, find, transfer }) {
-  const read = (k, f, args = [], before = false) => ctx.read(k, f, args, ctx.addresses[k], before ? r.blockNumber - 1n : r.blockNumber);
-  const eq = same, arrays = (x, y) => x.length === y.length && x.every((v, i) => eq(v, y[i]));
-  const credit = (k, account, amount, source) => BigInt(amount) === 0n || has(k, "CreditAdded", (e) => eq(e.account, account) && eq(e.amount, amount) && Number(e.source) === source);
-  // Arena never transfers ownership; cancellation/settlement/refund only release locks and create credit.
-  if (events.some((e) => e.contract === "nft" && e.eventName === "Transfer")) return false;
-  if (fn === "claimCredit") {
-    const e = find(key, "CreditClaimed", (e) => eq(e.account, a[0]));
-    return e && BigInt(e.amount) > 0n && transfer("celery", ctx.addresses[key], a[0], e.amount) &&
-      BigInt(await read(key, key === "arena" ? "creditOf" : "credit", [a[0]])) === 0n;
-  }
-  if (key === "arena") {
-    const entry = fn === "createChallenge" || fn === "acceptChallenge";
-    if (entry) {
-      const create = fn === "createChallenge", ids = a[create ? 0 : 1], revisions = a[create ? 1 : 2], tier = Number(a[create ? 4 : 3]);
-      const e = find("arena", create ? "ChallengeCreated" : "MatchRequested", (e) => eq(e[create ? "challenger" : "acceptor"], tx.from) && (create || eq(e.id, a[0])));
-      if (!e || !arrays(e.tokenIds, ids) || Number(e.tier) !== tier) return false;
-      const m = await read("arena", "getMatch", [e.id]), fee = BigInt(await read("arena", "feeOfTier", [tier]));
-      // The experimental arena may use its separate local immediate source,
-      // while the other games use queued future-block draws.
-      // Its accept transaction then includes the ready event and status 3.
-      const immediate = !create && await read("arena", "instantRandomness");
-      if (Number(m.status) !== (create ? 1 : immediate ? 3 : 2) || Number(m.matchTier) !== tier || !arrays(m.tokenIds.slice(create ? 0 : 3, create ? 3 : 6), ids) ||
-        !eq(m[create ? "challenger" : "acceptor"], tx.from) || fee !== BigInt(e.feeRaw) || fee > BigInt(a[create ? 5 : 4]) || !transfer("celery", tx.from, ctx.addresses.arena, fee)) return false;
-      if (create && (!eq(e.opponent, a[3]) || !eq(e.seasonId, m.seasonId) || !eq(e.expiry, m.expiry) || (BigInt(a[2]) !== 0n && !eq(e.expiry, a[2])))) return false;
-      if (!create && !eq(await read("arena", "matchOfRequest", [e.requestId]), e.id)) return false;
-      if (immediate && (!has("arena", "RandomnessReady", (ready) => eq(ready.requestId, e.requestId)) || !eq(await read("arena", "seedOf", [e.id]), e.requestId))) return false;
-      const genes = await Promise.all(ids.map(async (id) => struct(await read("battleRules", "tokenBattleData", [ctx.addresses.nft, id]), ["effectiveGenes", "changedAt"]).effectiveGenes));
-      const lineup = battleLineup(genes, await read("battleRules", "config"));
-      const player = struct(await read("arena", "previewPlayer", [Number(m.seasonId), tx.from], true), ["record", "busy", "recordSeason"]);
-      if (!arrays(genes, e.genes) || Number(e.syn) !== lineup.syn || Number(e.R) !== lineup.R || Number(e.xp) !== Number(player.record.xp) || Number(player.record.tier) !== tier) return false;
-      for (let i = 0; i < ids.length; i++) {
-        const lockKey = await read("arena", "lockKeyOf", [e.id, ids[i]]);
-        if (!has("nft", "ExternalLockReserved", (l) => eq(l.tokenId, ids[i]) && eq(l.lockKey, lockKey) && eq(l.beneficiary, tx.from) && eq(l.locker, ctx.addresses.arena) && BigInt(l.revision) === BigInt(revisions[i]) + 1n)) return false;
-      }
-      return true;
-    }
-    if (!["cancelChallenge", "settleMatch", "refundMatch"].includes(fn)) return false;
-    const id = a[0], before = await read("arena", "getMatch", [id], true), after = await read("arena", "getMatch", [id]);
-    const fee = BigInt(await read("arena", "feeOfTier", [Number(before.matchTier)])), cancel = fn === "cancelChallenge", count = cancel ? 3 : 6;
-    for (const token of before.tokenIds.slice(0, count)) {
-      const key = await read("arena", "lockKeyOf", [id, token]);
-      const lock = struct(await read("nft", "externalLockOf", [token], true), ["locked", "lockKey", "revision", "locker"]);
-      if (lock.locked && eq(lock.locker, ctx.addresses.arena) && eq(lock.lockKey, key)) {
-        if (!has("nft", "ExternalLockReleased", (e) => eq(e.tokenId, token) && eq(e.lockKey, key) && BigInt(e.revision) === BigInt(lock.revision) + 1n)) return false;
-      }
-      const current = struct(await read("nft", "externalLockOf", [token]), ["locked", "lockKey", "revision", "locker"]);
-      if (current.locked && eq(current.locker, ctx.addresses.arena) && eq(current.lockKey, key)) return false;
-    }
-    if (cancel) {
-      const season = Number(await read("arena", "currentSeason")), open = await read("arena", "ladderOpen");
-      const reason = eq(tx.from, before.challenger) ? 0 : season !== Number(before.seasonId) ? 2 : block.timestamp >= BigInt(before.expiry) ? 1 : !open ? 3 : -1;
-      return Number(before.status) === 1 && Number(after.status) === 6 && reason >= 0 && has("arena", "ChallengeCancelled", (e) => eq(e.id, id) && eq(e.by, tx.from) && Number(e.reason) === reason) && credit("arena", before.challenger, fee, 2);
-    }
-    const refund = find("arena", "MatchRefunded", (e) => eq(e.id, id));
-    if (refund) {
-      const reason = fn === "refundMatch" ? 0 : 1;
-      if (Number(refund.reason) !== reason || Number(after.status) !== 7 || Number(before.status) !== (reason === 0 ? 2 : 3)) return false;
-      if (reason === 0 && block.timestamp < BigInt(before.acceptedAt) + BigInt(await read("arena", "REFUND_DELAY")) + ARENA_REFUND_GRACE) return false;
-      if (reason === 1) {
-        let lost = false;
-        for (const token of before.tokenIds) {
-          const lock = struct(await read("nft", "externalLockOf", [token], true), ["locked", "lockKey", "revision", "locker"]);
-          if (!lock.locked || !eq(lock.locker, ctx.addresses.arena) || !eq(lock.lockKey, await read("arena", "lockKeyOf", [id, token]))) lost = true;
-        }
-        if (!lost) return false;
-      }
-      return credit("arena", before.challenger, fee, 3) && credit("arena", before.acceptor, fee, 3);
-    }
-    if (fn !== "settleMatch" || Number(before.status) !== 3) return false;
-    const previous = { ...ctx, timestamp: block.timestamp, blockNumber: r.blockNumber - 1n, battleConfig: undefined,
-      read: (k, f, args = []) => read(k, f, args, !["isFrozen", "currentSeason"].includes(f)) };
-    const preview = await matchPreview(previous, id, before);
-    if (preview.lockLost) return false;
-    const draw = preview.sum === 0, e = find("arena", draw ? "MatchDrawn" : "MatchSettled", (e) => eq(e.id, id));
-    if (!e || Number(after.status) !== (draw ? 5 : 4) || !eq(e.seasonId, before.seasonId) || !arrays(e.duels, preview.duels) ||
-      Number(e.pairing) !== preview.permIdx || Number(e.matchTier) !== Number(before.matchTier) || !eq(e.feeRaw, fee) ||
-      e.fundsOnly !== preview.fundsOnly || Number(e.poolSeason) !== preview.poolSeason || Number(e.weightBps) !== preview.xp.weightBps ||
-      Number(e.xpBeforeCh) !== preview.xpBeforeCh || Number(e.xpBeforeAcc) !== preview.xpBeforeAcc ||
-      Number(e.xpAfterCh) !== preview.xp.xpA2 || Number(e.xpAfterAcc) !== preview.xp.xpB2 ||
-      Number(e.tierAfterCh) !== preview.xp.tierA2 || Number(e.tierAfterAcc) !== preview.xp.tierB2 ||
-      BigInt(e[draw ? "drawCredit" : "winnerCredit"]) !== preview.payout || BigInt(e.toPool) !== preview.toPool) return false;
-    return has("arena", "PoolAccrued", (p) => Number(p.seasonId) === preview.poolSeason && Number(p.tier) === Number(before.matchTier) && eq(p.amount, preview.toPool)) &&
-      (draw ? credit("arena", before.challenger, preview.payout, 1) && credit("arena", before.acceptor, preview.payout, 1) : eq(e.winner, preview.winner) && credit("arena", preview.winner, preview.payout, 0));
-  }
-  if (key !== "season") return false;
-  if (fn === "donate") return has("season", "Donated", (e) => eq(e.t, a[0]) && eq(e.from, tx.from) && eq(e.amount, a[1])) &&
-    eq(find("season", "Donated")?.s, await read("arena", "currentSeason")) && transfer("celery", tx.from, ctx.addresses.season, a[1]);
-  const [s, t] = a, info = await read("season", "seasonInfo", [s, t]);
-  const row = (name) => find("season", name, (e) => eq(e.s, s) && eq(e.t, t));
-  const before = await read("season", "seasonInfo", [s, t], true);
-  if (fn === "claimSeasonReward") {
-    const e = row("SeasonRewardClaimed"), amount = seasonReward(Number(a[2]), Number(info.n), info.distributable);
-    return Number(info.status) === 2 && e && amount > 0n && eq(e.index, a[2]) && eq(e.player, a[3]) && eq(e.amount, amount) &&
-      seasonProofValid(seasonLeaf(ctx, s, t, a[2], a[3], a[4]), Number(a[2]), a[5], info.root, Number(info.n)) &&
-      await read("season", "isClaimed", [s, t, a[2]]) && transfer("celery", ctx.addresses.season, a[3], amount) &&
-      BigInt(info.bond) === 0n && BigInt(info.bounty) === 0n &&
-      (BigInt(before.bond) === 0n || (credit("season", before.proposer, before.bond, 4) && credit("season", before.proposer, before.bounty, 5)));
-  }
-  if (fn === "proposeSeasonRoot") {
-    const e = row("SeasonRootProposed"), bond = BigInt(await read("season", "proposerBond"));
-    const flushed = await read("arena", "flushed", [s, t], true);
-    const amount = BigInt(await read("arena", "accrued", [s, t], true));
-    return e && Number(info.status) === 1 && eq(info.root, a[2]) && eq(info.n, a[3]) && eq(info.proposer, tx.from) && eq(info.bond, bond) &&
-      eq(e.root, a[2]) && eq(e.n, a[3]) && eq(e.proposer, tx.from) && eq(e.bond, bond) && transfer("celery", tx.from, ctx.addresses.season, bond) &&
-      (flushed || (has("arena", "PoolFlushed", (p) => eq(p.seasonId, s) && eq(p.tier, t) && eq(p.amount, amount)) && transfer("celery", ctx.addresses.arena, ctx.addresses.season, amount)));
-  }
-  if (fn === "challengeSeasonRoot") {
-    const e = row("SeasonRootChallenged");
-    return e && Number(before.status) === 1 && Number(info.status) === 0 && eq(e.challenger, tx.from) && eq(e.kind, a[2]) && eq(e.index, a[3]) && credit("season", tx.from, before.bond, 6);
-  }
-  if (fn === "finalizeSeason") {
-    const current = Number(await read("arena", "currentSeason"));
-    const e = row("SeasonFinalized"), v = row("SeasonVoided");
-    const pot = BigInt(before.pot) + (Number(before.status) === 0 ? BigInt(await read("arena", "accrued", [s, t], true)) : 0n);
-    if (BigInt(info.pot) !== 0n || current <= Number(s)) return false;
-    if (v) {
-      const recovery = Number(before.status) === 2 && BigInt(before.bond) > 0n;
-      const rolled = recovery ? BigInt(before.remaining) + BigInt(before.bond) + BigInt(before.bounty) : pot;
-      return Number(info.status) === 3 && (Number(before.status) === 0 || recovery) && BigInt(info.remaining) === 0n &&
-        BigInt(info.bond) === 0n && BigInt(info.bounty) === 0n && eq(v.rolled, rolled) && Number(v.rollTargetSeason) === current;
-    }
-    const bounty = pot / 1000n < 2000n * WAD ? pot / 1000n : 2000n * WAD, distributable = pot - bounty, paid = seasonPaid(Number(before.n), distributable);
-    return e && Number(before.status) === 1 && Number(info.status) === 2 && eq(e.root, before.root) && eq(e.n, before.n) && eq(e.distributable, distributable) && eq(e.bounty, bounty) &&
-      eq(e.paid, paid) && eq(e.rolled, distributable - paid) && Number(e.rollTargetSeason) === current && eq(info.distributable, distributable) && eq(info.remaining, paid) &&
-      eq(info.bond, before.bond) && eq(info.bounty, bounty) && eq(info.finalizedAt, block.timestamp) &&
-      !has("season", "CreditAdded", (x) => Number(x.source) === 4 || Number(x.source) === 5);
-  }
-  return false;
 }
 
 /** Verify that a paid draw registered the expected immutable request and queue target. */
@@ -4345,10 +4254,11 @@ export async function receipt(ctx, input) {
   check("canonical-block", same(block.hash, r.blockHash));
   check("confirmations", confirmations >= BigInt(input.confirmations || 1));
   check("known-contract-and-call", key && call);
-  // Queued requests and native-market entries may carry BNB; operation effects check the payment.
+  // Queued requests, ladder entry and native-market purchases may carry BNB; operation effects check the payment.
   check(
     "zero-native-value",
     (key && QUEUED_CONTRACT[call?.functionName] === key)
+      || (key === "ladderArena" && call?.functionName === "join")
       || (key === "market" && call?.functionName === "buy" && same(call.args[1], zeroAddress))
       || (key === "market" && call?.functionName === "buyBatch" && same(call.args[0], zeroAddress))
       || (key === "market" && call?.functionName === "buyCel")
@@ -4781,8 +4691,30 @@ export async function receipt(ctx, input) {
   };
   try {
   if (r.status === "success") {
-    if (key === "arena" || key === "season")
-      effects = await arenaReceipt(ctx, { key, fn, a, tx, r, block, events, has, find, transfer });
+    if (key === "ladderArena") {
+      if (fn === "join") {
+        const e = find(key, "TicketJoined", row => eq(row.player, tx.from));
+        const solo = eq(a[0][1], 0n);
+        effects = !!e && eq(e.tier, a[5]) &&
+          eq(e.termsHash, a[4]) && eq(e.games, a[2]) && eq(e.validUntil, a[3]) &&
+          e.ids.length === 3 && e.ids.every((tokenId, i) => {
+            if (!eq(tokenId, a[0][i])) return false;
+            if (solo && i > 0)
+              return [tokenId, a[1][i], e.revisions[i], e.genes[i]].every(v => eq(v, 0n));
+            return BigInt(tokenId) > 0n && eq(e.revisions[i], BigInt(a[1][i]) + 1n) &&
+              has("nft", "ExternalLockReserved", lock => eq(lock.tokenId, tokenId) && eq(lock.locker, tx.to) &&
+                eq(lock.beneficiary, tx.from) && eq(lock.revision, e.revisions[i]));
+          }) &&
+          gatewayCeleryPayment(tx.to, tx.from, BigInt(e.games) * BigInt(e.stake));
+      }
+      if (fn === "stop")
+        effects = ["TicketStopped", "TicketClosed"].some(name => has(key, name, row => eq(row.id, a[0])));
+      if (fn === "retryUnlock") effects = has(key, "UnlockComplete", row => eq(row.id, a[0]));
+      if (fn === "claim") {
+        const e = find(key, "Claimed", row => eq(row.player, tx.from));
+        effects = !!e && BigInt(e.amount) > 0n && transfer("celery", tx.to, tx.from, e.amount);
+      }
+    }
     // The player build omits ownership acceptance from its operation catalog.
     if (key === "coreUpgradeManager" && fn === "acceptOwnership" && OPERATIONS[fn])
       effects = has(
@@ -5444,6 +5376,19 @@ export async function receipt(ctx, input) {
         );
       nativeClaim = { payer: tx.from, to: a[0], amountWei: before, claimableAfterWei: after };
     }
+    if (key === "staking" && BigInt(tx.value) === 0n) {
+      const player = (e) => eq(e.player, tx.from) && BigInt(e.amount) > 0n;
+      if (fn === "stake")
+        effects = has("staking", "Staked", (e) => player(e) && eq(e.amount, a[0])) &&
+          gatewayCeleryPayment(ctx.staking, tx.from, a[0]);
+      if (fn === "requestUnstake") {
+        const delay = await ctx.read("staking", "unstakeDelay", [], ctx.staking, r.blockNumber);
+        effects = has("staking", "UnstakeRequested", (e) => player(e) && eq(e.amount, a[0]) &&
+          BigInt(e.unlockAt) === BigInt(block.timestamp) + BigInt(delay));
+      }
+      if (fn === "claimUnstaked")
+        effects = has("staking", "UnstakeClaimed", (e) => player(e) && transfer("celery", ctx.staking, tx.from, e.amount));
+    }
     if (key === "gateway" && fn === "setAdditionalCollectorAllowance") {
       const remaining = await ctx.read("gateway", "additionalCollectorAllowance", [tx.from, a[0]], ctx.addresses.gateway, r.blockNumber);
       effects = eq(remaining, a[1]) && has("gateway", "AdditionalCollectorAllowanceSet", (e) =>
@@ -5554,13 +5499,16 @@ export async function receipt(ctx, input) {
           reason: historicalStateProblem.code })), note: historicalStateProblem.message };
     }
   }
-  if (r.status === "success" && QUEUED_CONTRACT[fn] === key) {
-    const count = fn === "requestMint" || fn === "spinBatch" ? Number(a[1]) : 1;
+  // Ladder tickets pay the same queue up front, but only a later group commits a random request.
+  const ladderEntry = key === "ladderArena" && fn === "join";
+  if (r.status === "success" && (ladderEntry || (key && QUEUED_CONTRACT[fn] === key))) {
+    const count = ladderEntry ? Number(a[2]) : fn === "requestMint" || fn === "spinBatch" ? Number(a[1]) : 1;
+    const selector = ladderEntry ? ladderFeeSelector : toFunctionSelector(QUEUED_FINISH[fn]);
     const payments = events.filter((e) => e.contract === "settlementQueue" && e.eventName === "GasFeePaid");
     const paid = payments[0]?.args;
     effects = effects && payments.length === 1 && same(paid.payer, tx.from) && !same(paid.recipient, zeroAddress)
-      && same(paid.selector, toFunctionSelector(QUEUED_FINISH[fn])) && Number(paid.count) === count
-      && BigInt(paid.amount) <= BigInt(tx.value);
+      && same(paid.selector, selector) && Number(paid.count) === count
+      && (!ladderEntry || eq(paid.gasPrice, r.effectiveGasPrice)) && BigInt(paid.amount) <= BigInt(tx.value);
     if (effects && fn === "requestMint") {
       const requested = events.find((e) => e.contract === "mint" && e.eventName === "MintRequested" && same(e.args.buyer, tx.from));
       effects = !!requested && BigInt(requested.args.fee) + BigInt(paid.amount) <= BigInt(tx.value);
@@ -6095,7 +6043,6 @@ export async function advise(ctx, input) {
       ...(reforge.evUnavailableReason ? { evUnavailableReason: reforge.evUnavailableReason } : {}),
       ranking: "netExpectedScore descending; positiveExpectedValue=false means the expected fee burn exceeds the expected score gain",
     },
-    ...(ctx.arena ? { arena: await arenaAdvice(ctx, a.inventory) } : { arena: { unavailable: "ARENA_UNAVAILABLE" } }),
     assumptions: adviceAssumptions(a),
     next: "Read-only advice. Use the listed operation/tokenIds with `prepare`; nothing here is signed or broadcast and expectations are not guarantees",
   };
@@ -6181,112 +6128,6 @@ export async function planDrawQuote(ctx, round, dailyLeft, extraCredits, offer, 
     : "No draw quota available for this round; claim tasks, buy credits or claim invitation rewards";
   return { code: "NO_DRAW_SLOTS", reason, dailyLeft, roundId: round.id, roundRemaining: round.walletLeft };
 }
-async function arenaPlanExits(ctx, input, propose, skipped) {
-  const found = await discoverArena(ctx, input.matchIds ?? []), current = Number(await ctx.read("arena", "currentSeason")), waiting = [];
-  const open = await ctx.read("arena", "ladderOpen");
-  const foreignNote = "match belongs to another account: permissionless action that only spends your gas; escrow and credit go to the original account(s)";
-  for (const m of found.matches) {
-    const mine = same(m.challenger, ctx.from) || same(m.acceptor, ctx.from);
-    if (Number(m.status) === 1 && (ctx.timestamp >= BigInt(m.expiry) || Number(m.seasonId) !== current || !open))
-      await propose("cancel", "cancelChallenge", { challengeId: m.id }, mine ? "Expired, past-season or closed-ladder challenge: recover escrow and release cards" : `Expired, past-season or closed-ladder challenge; ${foreignNote}`);
-    else if (Number(m.status) === 2 && ctx.timestamp >= await arenaRefundAt(ctx, m))
-      await propose("refund", "refundMatch", { matchId: m.id }, "Unfulfilled match passed acceptedAt + 24h + 1h grace: recover both stakes");
-    else if (Number(m.status) === 3)
-      await propose("collect", "settleMatch", { matchId: m.id }, mine ? "READY match: settle credit and release cards (only gas)" : `READY match; ${foreignNote}`);
-    else if ([1, 2].includes(Number(m.status))) waiting.push({ kind: "arena", matchId: m.id, state: Number(m.status) === 1 ? "waiting-for-opponent" : "waiting-for-randomness", ...(Number(m.status) === 2 && BigInt(m.acceptedAt) > 0n ? { refundableAt: await arenaRefundAt(ctx, m) } : {}) });
-  }
-  for (const source of ["arena", "season"]) {
-    if (BigInt(await ctx.read(source, source === "arena" ? "creditOf" : "credit", [ctx.from])) > 0n)
-      await propose("claim", "claimCredit", { source }, `Collect ${source} credit; payment goes only to the credited account`);
-  }
-  const seasons = new Set(current > 0 ? [current - 1] : []);
-  // Full historical settlement events provide old claims outside the bounded match discovery window.
-  for (const [key, name, field] of [["season", "SeasonFinalized", "s"], ["season", "SeasonRootProposed", "s"], ["arena", "PoolAccrued", "seasonId"]]) {
-    try { for (const e of await arenaLogs(ctx, name, {}, 0n, key)) seasons.add(Number(e.args[field])); }
-    catch (e) { skipped.push({ kind: "arena", code: "DISCOVERY_UNAVAILABLE", reason: errorInfo(e).message }); }
-  }
-  for (const s of [...seasons].sort((a, b) => b - a)) for (let t = 0; t < 4; t++) {
-    const fields = { seasonId: s, tier: t }, info = await ctx.read("season", "seasonInfo", [s, t]);
-    if (Number(info.status) === 2) {
-      if (input.arena?.keeper && BigInt(info.bond) > 0n && ctx.timestamp >= BigInt(info.finalizedAt) + BigInt(await ctx.read("season", "claimGrace"))) {
-        await propose("keeper", "finalizeSeason", fields, "No reward was claimed before the recovery deadline: void and roll the remaining rewards, bond and bounty");
-        continue;
-      }
-      try {
-        const tree = await seasonFile(ctx, s, t);
-        must(same(tree.root, info.root) && tree.leaves.length === Number(info.n), "BAD_PROOF", "Season file does not match this tier root");
-        let index = tree.leaves.findIndex((r) => r && same(r.player, ctx.from));
-        if (index < 0 && input.arena?.keeper && BigInt(info.bond) > 0n && same(info.proposer, ctx.from))
-          index = tree.leaves.findIndex((r, i) => r && seasonReward(i, Number(info.n), info.distributable) > 0n);
-        if (index >= 0 && !await ctx.read("season", "isClaimed", [s, t, index]))
-          await propose("claim", "claimSeasonReward", { ...fields, index, player: tree.leaves[index].player, xp: Number(tree.leaves[index].xp), proof: tree.proof(index) }, "Claim finalized tier reward; the first successful claim also releases the proposer bond and bounty");
-      } catch (e) { skipped.push({ operation: "claimSeasonReward", kind: "arena", ...fields, ...errorInfo(e) }); }
-    } else if (input.arena?.keeper && Number(info.status) === 0 && await ctx.read("arena", "isFrozen", [s])) {
-      const count = Number(await ctx.read("arena", "qualifiedCount", [s, t])), effectivePool = BigInt(info.pot) + BigInt(await ctx.read("arena", "accrued", [s, t]));
-      const timedOut = ctx.timestamp >= BigInt(await ctx.read("arena", "seasonEnd", [s])) + BigInt(await ctx.read("arena", "graceWindow")) + BigInt(await ctx.read("season", "proposalTimeout"));
-      if (count < Number(await ctx.read("season", "minQualified")) || effectivePool === 0n || timedOut)
-        await propose("keeper", "finalizeSeason", fields, "Frozen tier has insufficient qualification, an empty pool or an expired proposal deadline: finalize VOID");
-      else try {
-        const tree = await replaySeasonTree(ctx, s, t, count), bond = BigInt(await ctx.read("season", "proposerBond"));
-        await propose("keeper", "proposeSeasonRoot", { ...fields, root: tree.root, count }, "Propose reconstructed tier ranking with refundable proposer bond", { celery: bond });
-      } catch (e) { skipped.push({ operation: "proposeSeasonRoot", kind: "arena", ...fields, code: "DA_UNAVAILABLE", reason: errorInfo(e).message }); }
-    } else if (input.arena?.keeper && Number(info.status) === 1) {
-      if (ctx.timestamp >= BigInt(info.proposedAt) + BigInt(await ctx.read("season", "challengeWindow")))
-        await propose("keeper", "finalizeSeason", fields, "Proposed tier root reached the end of its challenge window");
-      else try {
-        const correct = await replaySeasonTree(ctx, s, t, Number(info.n));
-        if (same(correct.root, info.root)) continue;
-        const tree = await seasonFile(ctx, s, t);
-        must(same(tree.root, info.root) && tree.leaves.length === Number(info.n), "DA_UNAVAILABLE", "Published data cannot prove against the proposed root");
-        for (let index = 0; index < tree.leaves.length; index++) {
-          const row = tree.leaves[index];
-          let kind = null, leaves = [], proofs = [tree.proof(index)];
-          if (row === null) kind = "empty";
-          else {
-            const r = finalRecord(await ctx.read("arena", "finalRecord", [s, row.player]));
-            if (same(row.player, zeroAddress) || !r.exists || !r.qualified || Number(r.tier) !== t || Number(r.xp) !== Number(row.xp)) { kind = "leaf"; leaves = [row]; }
-            else if (index + 1 < tree.leaves.length && tree.leaves[index + 1]) {
-              const next = tree.leaves[index + 1];
-              if (!(Number(row.xp) > Number(next.xp) || (Number(row.xp) === Number(next.xp) && BigInt(row.player) < BigInt(next.player)))) {
-                kind = "order"; leaves = [row, next]; proofs.push(tree.proof(index + 1));
-              }
-            }
-          }
-          if (kind && await propose("keeper", "challengeSeasonRoot", { ...fields, kind, index, leaves: leaves.map(({ player, xp }) => ({ player, xp })), proofs }, "Published proposed tree proves fraud against frozen final records")) break;
-        }
-      } catch (e) { skipped.push({ operation: "challengeSeasonRoot", kind: "arena", ...fields, code: "DA_UNAVAILABLE", reason: errorInfo(e).message }); }
-    }
-  }
-  return { ...found, waiting };
-}
-async function arenaPlanEntry(ctx, input, inventory, propose, skipped) {
-  if (!input.arena?.create && !input.arena?.accept?.length) return;
-  const skip = (operation, code, reason) => skipped.push({ operation, kind: "arena", code, reason });
-  if (!ctx.arena) return skip("createChallenge", "ARENA_UNAVAILABLE", "This deployment has no arena");
-  if (!await ctx.read("arena", "ladderOpen")) return skip("createChallenge", "LADDER_CLOSED", "LADDER is closed to entries");
-  const cfg = await battleConfig(ctx), player = await arenaPlayer(ctx), tier = Number(player.tier);
-  if (player.activeMatch > 0n) return skip("createChallenge", "PLAYER_BUSY", "Only one active match is allowed across seasons");
-  const fee = BigInt(await ctx.read("arena", "feeOfTier", [tier])), maximum = BigInt(input.arena.maxFeeUnits ?? fee);
-  if (fee > maximum) return skip("createChallenge", "FEE_TOO_HIGH", "Current tier fee exceeds the explicit maximum");
-  const reason = "negative expected cash value; ranking rewards are a lottery";
-  for (const id of input.arena.accept ?? []) {
-    const m = await ctx.read("arena", "getMatch", [BigInt(id)]);
-    if (Number(m.status) !== 1) { skip("acceptChallenge", "MATCH_STATE", `Challenge ${id} is not OPEN`); continue; }
-    const rival = await ctx.read("arena", "recordOf", [Number(m.seasonId), m.challenger]);
-    if (Number(m.matchTier) !== tier) { skip("acceptChallenge", "WRONG_TIER", `Challenge ${id} has a different tier`); continue; }
-    if (Math.abs(Number(player.xp) - Number(rival.xp)) > Number(cfg.ratingWindow)) { skip("acceptChallenge", "OUT_OF_WINDOW", `Challenge ${id} is outside the XP window`); continue; }
-    const genes = await Promise.all(m.tokenIds.slice(0, 3).map(async (id) => (await battleTokenData(ctx, id)).effectiveGenes));
-    const best = arenaLineups(inventory.tokens, cfg, { ...m, R: battleLineup(genes, cfg).R }).lineups[0];
-    if (!best) { skip("acceptChallenge", "NO_LINEUP", `No eligible inventory lineup for challenge ${id}`); continue; }
-    if (await propose("arena", "acceptChallenge", { challengeId: String(id), tokenIds: best.tokenIds, expectedTier: tier, maxFeeUnits: String(maximum) }, reason + ((w) => w ? `; ${w}` : "")(await listedWarning(ctx, best.tokenIds)), { celery: fee })) return;
-  }
-  if (input.arena.create) {
-    const best = arenaLineups(inventory.tokens, cfg).lineups[0];
-    if (!best) return skip("createChallenge", "NO_LINEUP", "Three usable battle cards are required");
-    await propose("arena", "createChallenge", { tokenIds: best.tokenIds, expectedTier: tier, maxFeeUnits: String(maximum) }, reason + ((w) => w ? `; ${w}` : "")(await listedWarning(ctx, best.tokenIds)), { celery: fee });
-  }
-}
-
 const PLANNER_COST_NOTE = "BNB costs include the keeper reserve for queued requests. A draw's transaction value covers the card price limit (quote + 2%) and the keeper reserve, even when the card price is zero. Network gas is extra.";
 
 function plannerCostReason(reason, step) {
@@ -6310,9 +6151,9 @@ export async function plan(ctx, input) {
   const actions = [],
     skipped = [];
   const base = { ...(ctx.baseUrl ? { baseUrl: ctx.baseUrl } : {}), from: ctx.from };
-  const [isAgent, isArenaAgent] = await Promise.all([
-    agentEligibility(ctx), ctx.arena ? agentEligibility(ctx, "arena") : Promise.resolve(false),
-  ]);
+  const isAgent = await agentEligibility(ctx);
+
+
   // Every candidate is dry-run through `prepare` on the same snapshot; only simulated-passable actions are recommended.
   const propose = async (kind, operation, fields, reason, cost = {}) => {
     let native = BigInt(cost.native ?? 0);
@@ -6320,7 +6161,6 @@ export async function plan(ctx, input) {
     const skip = (code, why, extra = {}) => skipped.push({ operation, kind, code, reason: why, ...extra });
     if (native > left.native) return skip("BUDGET_NATIVE", "Worst-case native cost exceeds the remaining budget", { nativeWeiNeeded: native, nativeWeiLeft: left.native });
     if (celery > left.celery) return skip("BUDGET_CELERY", "CELERY cost exceeds the remaining budget", { celeryUnitsNeeded: celery, celeryUnitsLeft: left.celery });
-    if (GATED.has(operation) && !isArenaAgent) return skip("INELIGIBLE_AGENT", "The Arena identity adapter rejects this account for new matches");
     const prepareInput = { ...base, operation, ...fields };
     let prepared;
     try {
@@ -6359,7 +6199,7 @@ export async function plan(ctx, input) {
     await propose("collect", e.operation, { requestId: e.requestId }, `${e.kind} request ${e.requestId} is random-ready: finalize it (pays only gas)`);
   for (const e of exits.refunds)
     await propose("refund", e.operation, { requestId: e.requestId }, `${e.kind} request ${e.requestId} was never fulfilled and passed its deadline: recover the escrow`);
-  const arenaExits = ctx.arena ? await arenaPlanExits(ctx, input, propose, skipped) : null;
+  let arenaExits = null;
   const day = await ctx.read("mint", "currentDay");
   const claimable = BigInt(await ctx.read("treasury", "claimableNative", [ctx.from]));
   let claim = null;
@@ -6398,7 +6238,6 @@ export async function plan(ctx, input) {
     await propose("task", "claimTask", { task: t.task }, `Daily task ${t.task} (${t.name}) grants ${t.drawSlots} draw slot${t.drawSlots === 1 ? "" : "s"} up to the daily cap. Card and keeper fees still apply.`);
   }
   const analysis = await analyze(ctx, ctx.from, { maxTokens: Number(input.maxTokens ?? 100) });
-  await arenaPlanEntry(ctx, input, analysis.inventory, propose, skipped);
   const firstComplete = analysis.groups
     .filter((g) => g.complete)
     .sort((x, y) => (y.best.total === x.best.total ? 0 : y.best.total > x.best.total ? 1 : -1))[0];
@@ -6467,7 +6306,6 @@ export async function plan(ctx, input) {
     claimableNative: claimable === 0n ? { wei: 0n } : { wei: claimable, worthClaiming: claim.worthClaiming, thresholdWei: claim.thresholdWei },
     fusion: fusionSet ? { qualityName: fusionSet.qualityName, tokenIds: fusionSet.tokenIds } : null,
     requestDiscovery: exits.discovery,
-    arenaDiscovery: arenaExits ? { status: arenaExits.status, fromBlock: arenaExits.fromBlock, errors: arenaExits.errors } : null,
     notes: [
       "Planning is read-only and bound to one block; every action was dry-run through prepare on that snapshot.",
       "Actions are ordered by priority but are independent proposals: execute one, verify its receipt, then run plan again. The planner never loops and never signs.",
@@ -6477,11 +6315,6 @@ export async function plan(ctx, input) {
   };
 }
 
-// Operations whose result must be finished by a second transaction that needs an id only the first receipt reveals.
-const FOLLOW_UPS = {
-  acceptChallenge: ["settleMatch", "MatchRequested id (not requestId)"],
-  proposeSeasonRoot: ["finalizeSeason", "SeasonRootProposed s + t"],
-};
 const QUEUE_MAX_STEPS = 12;
 // `queue` = `plan` on the same snapshot, expanded into an ordered to-do list. Read-only: it never signs, loops or pre-authorizes.
 export async function queue(ctx, input) {
@@ -6496,12 +6329,8 @@ export async function queue(ctx, input) {
     total.nativeWei += cost.nativeWei;
     total.celeryUnits += cost.celeryUnits;
   };
-  const free = { nativeWei: 0n, celeryUnits: 0n };
   for (const a of p.actions) {
     const room = (n) => steps.length + n <= limit;
-    const followUp = QUEUED_OPERATIONS.has(a.operation)
-      ? null
-      : FOLLOW_UPS[a.operation] ?? null;
     if (!room(1)) {
       skipped.push({ operation: a.operation, kind: a.kind, code: "MAX_STEPS", reason: `maxSteps (${limit}) reached; replan after finishing the queued steps`, input: a.input });
       continue;
@@ -6521,22 +6350,6 @@ export async function queue(ctx, input) {
       },
       { nativeWei: BigInt(a.cost.nativeWeiMax), celeryUnits: BigInt(a.cost.celeryUnits) },
     );
-    const parent = steps.at(-1).seq;
-    if (followUp && room(1))
-      push(
-        {
-          operation: followUp[0],
-          input: null,
-          reason: `Follow ${a.operation} after its verified receipt and a fresh plan`,
-          requires: [`seq:${parent}`, a.operation === "proposeSeasonRoot" ? "challenge-window-passed" : "randomness-ready"],
-          inputPending: a.operation === "proposeSeasonRoot" ? { seasonId: a.input.seasonId, tier: a.input.tier } :
-            { [a.operation === "acceptChallenge" ? "matchId" : "requestId"]: `from the verified receipt of seq ${parent} (${followUp[1]}), or discovery in the next plan` },
-          replanRequired: true,
-        },
-        free,
-      );
-    else if (followUp)
-      skipped.push({ operation: followUp[0], kind: "follow-up", code: "MAX_STEPS", reason: `maxSteps (${limit}) reached before the follow-up of ${a.operation}; replan discovers the request`, requires: [`seq:${parent}`] });
   }
   const budget = p.budget;
   return {
@@ -6595,7 +6408,7 @@ export const HELP = {
         "cursor",
         "limit",
         "scope",
-                "matchIds",
+        "ladderTier", "ladderGames", "ladderGroupId", "ladderMatchIndex",
       ],
     },
     plan: {
@@ -6605,8 +6418,6 @@ export const HELP = {
         "budget: {maxNativeWei, maxCeleryUnits} raw decimal strings; default zero spend (only free actions)",
         "roundId",
         "wheelStakeUnits (explicit opt-in: the wheel is never suggested otherwise)",
-        "arena: {create?,accept?:challengeId[],maxFeeUnits?,keeper?}; ENTRY requires explicit opt-in and CELERY budget",
-        "matchIds",
         "maxTokens",
         "mintRequestIds",
         "reforgeRequestIds",
@@ -6624,8 +6435,6 @@ export const HELP = {
         "budget: {maxNativeWei, maxCeleryUnits} raw decimal strings; default zero spend (only free actions)",
         "roundId",
         "wheelStakeUnits (explicit opt-in: the wheel is never suggested otherwise)",
-        "arena: {create?,accept?:challengeId[],maxFeeUnits?,keeper?}; ENTRY requires explicit opt-in and CELERY budget",
-        "matchIds",
         "maxSteps (default 12, max 30)",
         "maxTokens",
         "mintRequestIds",
@@ -6662,11 +6471,8 @@ export const HELP = {
     },
   },
   constraints: [
-    "Arena exits do not require an agent gate. LADDER gates only create/accept; donation is not gated.",
-    "Arena ENTRY requires explicit opt-in: negative expected cash value; ranking rewards are a lottery. Fees are 5/10/15/20 CELERY at XP tiers 600/960/1020/1080; same-tier matching and one active match per address across seasons",
-    "Arena requires a separate user-authorized NFT lock-only permission. It grants no transfer permission; revocation does not prevent an existing lock from being released. The NFT administrator can immediately force-release an external lock.",
-    "prepare pins expectedTier, expectedRevisions and maxFeeUnits. A changed tier/revision requires inspection and a fresh authorization; queue never increases the budget silently",
-    "Four season trees bind chain, season contract, seasonId, tier, index, player and XP. Missing tree data is DA_UNAVAILABLE; a correct local root cannot prove an arbitrary unpublished malicious root",
+    "Only deployments with staking use active stake for task 40, pack access and NFT fees. Stake only with explicit consent. Requesting an exit removes benefits immediately. Collect after 24 hours with claimUnstaked.",
+    "Inspect ladderTier (0/1/2) and ladderGames with from and one tokenId (1v1) or three ordered tokenIds (3v3). Opponents are random. One ticket per format can run at the same time with different cards. Queues and standings are separate. The daily limit is shared. Check the live CEL stake and BNB keeper cap. Successful entry pays for every selected game up front, even if none are played. Only unused CEL can be reclaimed. Use ladderGroupId and ladderMatchIndex (0 or 1) to verify a replay. Entry is always explicit.",
     "Unified reforge protects the selected fields and rerolls the rest together; P and the current battle-stat total stay fixed. Externally locked cards cannot reforge, upgrade, fuse, transfer or list",
 
     "No signing, broadcast, private keys, credentials or arbitrary targets. Gateway approvals cover the prepared CEL payment or sell order. Treasury holds CEL sell orders. Existing sufficient allowances, including unlimited ones, are reused until spent or revoked. Gateway is upgradeable; review every approval and current allowance.",

@@ -2,15 +2,15 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "trade.celery/celery",
   "title": "Celery — BNB Chain Pixel Card Game (BSC)",
-  "description": "Preview draw costs, check Agent ID tasks and plan for Binance Agentic Wallet. Never signs.",
-  "version": "1.0.13",
+  "description": "Check BNB draw costs, CEL staking and 1v1 or 3v3 card lineups. Never signs or broadcasts.",
+  "version": "1.1.0",
   "websiteUrl": "https://app.celery.trade/agents/",
   "icons": [{ "src": "https://app.celery.trade/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] }],
   "repository": { "url": "https://github.com/celery-pub/celery-agent", "source": "github" },
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/celery-pub/celery-agent/releases/download/mcp-v1.0.13/celery-mcp-1.0.13.mcpb",
+      "identifier": "https://github.com/celery-pub/celery-agent/releases/download/mcp-v1.1.0/celery-mcp-1.1.0.mcpb",
       "transport": { "type": "stdio" }
     }
   ]

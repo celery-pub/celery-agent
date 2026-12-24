@@ -34,7 +34,10 @@
           "cursor",
           "limit",
           "scope",
-          "matchIds"
+          "ladderTier",
+          "ladderGames",
+          "ladderGroupId",
+          "ladderMatchIndex"
         ]
       },
       "plan": {
@@ -46,8 +49,6 @@
           "budget: {maxNativeWei, maxCeleryUnits} raw decimal strings; default zero spend (only free actions)",
           "roundId",
           "wheelStakeUnits (explicit opt-in: the wheel is never suggested otherwise)",
-          "arena: {create?,accept?:challengeId[],maxFeeUnits?,keeper?}; ENTRY requires explicit opt-in and CELERY budget",
-          "matchIds",
           "maxTokens",
           "mintRequestIds",
           "reforgeRequestIds",
@@ -67,8 +68,6 @@
           "budget: {maxNativeWei, maxCeleryUnits} raw decimal strings; default zero spend (only free actions)",
           "roundId",
           "wheelStakeUnits (explicit opt-in: the wheel is never suggested otherwise)",
-          "arena: {create?,accept?:challengeId[],maxFeeUnits?,keeper?}; ENTRY requires explicit opt-in and CELERY budget",
-          "matchIds",
           "maxSteps (default 12, max 30)",
           "maxTokens",
           "mintRequestIds",
@@ -121,6 +120,22 @@
             "optional": [
               "celMarketAddress"
             ]
+          },
+          "stake": {
+            "required": [
+              "amountUnits"
+            ],
+            "optional": []
+          },
+          "requestUnstake": {
+            "required": [
+              "amountUnits"
+            ],
+            "optional": []
+          },
+          "claimUnstaked": {
+            "required": [],
+            "optional": []
           },
           "setAdditionalCollectorAllowance": {
             "required": [
@@ -378,108 +393,39 @@
               "to"
             ]
           },
-          "setArenaLockApproval": {
+          "setLadderLockApproval": {
             "required": [
               "approved"
             ],
             "optional": []
           },
-          "createChallenge": {
+          "joinLadder": {
             "required": [
-              "tokenIds"
-            ],
-            "optional": [
+              "tokenIds",
               "expectedRevisions",
+              "ladderTier",
+              "ladderGames",
               "expiry",
-              "opponent",
-              "expectedTier",
-              "maxFeeUnits"
-            ]
-          },
-          "acceptChallenge": {
-            "required": [
-              "challengeId",
-              "tokenIds"
-            ],
-            "optional": [
-              "expectedRevisions",
-              "expectedTier",
-              "maxFeeUnits"
-            ]
-          },
-          "cancelChallenge": {
-            "required": [
-              "challengeId"
+              "maxBudgetUnits",
+              "expectedTerms",
+              "maxKeeperFeeWei"
             ],
             "optional": []
           },
-          "settleMatch": {
+          "stopLadder": {
             "required": [
-              "matchId"
+              "ticketId"
             ],
             "optional": []
           },
-          "refundMatch": {
+          "retryLadderUnlock": {
             "required": [
-              "matchId"
+              "ticketId"
             ],
             "optional": []
           },
-          "claimCredit": {
-            "required": [
-              "source"
-            ],
-            "optional": [
-              "account"
-            ]
-          },
-          "proposeSeasonRoot": {
-            "required": [
-              "seasonId",
-              "tier",
-              "root",
-              "count"
-            ],
-            "optional": [
-              "confirmMismatch"
-            ]
-          },
-          "challengeSeasonRoot": {
-            "required": [
-              "seasonId",
-              "tier",
-              "kind",
-              "index"
-            ],
-            "optional": [
-              "leaves",
-              "proofs"
-            ]
-          },
-          "finalizeSeason": {
-            "required": [
-              "seasonId",
-              "tier"
-            ],
-            "optional": []
-          },
-          "claimSeasonReward": {
-            "required": [
-              "seasonId",
-              "tier",
-              "index",
-              "xp"
-            ],
-            "optional": [
-              "player",
-              "proof"
-            ]
-          },
-          "donateSeasonPool": {
-            "required": [
-              "tier",
-              "amountUnits"
-            ],
+          "claimLadder": {
+            "required": [],
             "optional": []
           }
         },
@@ -497,11 +443,8 @@
       }
     },
     "constraints": [
-      "Arena exits do not require an agent gate. LADDER gates only create/accept; donation is not gated.",
-      "Arena ENTRY requires explicit opt-in: negative expected cash value; ranking rewards are a lottery. Fees are 5/10/15/20 CELERY at XP tiers 600/960/1020/1080; same-tier matching and one active match per address across seasons",
-      "Arena requires a separate user-authorized NFT lock-only permission. It grants no transfer permission; revocation does not prevent an existing lock from being released. The NFT administrator can immediately force-release an external lock.",
-      "prepare pins expectedTier, expectedRevisions and maxFeeUnits. A changed tier/revision requires inspection and a fresh authorization; queue never increases the budget silently",
-      "Four season trees bind chain, season contract, seasonId, tier, index, player and XP. Missing tree data is DA_UNAVAILABLE; a correct local root cannot prove an arbitrary unpublished malicious root",
+      "Only deployments with staking use active stake for task 40, pack access and NFT fees. Stake only with explicit consent. Requesting an exit removes benefits immediately. Collect after 24 hours with claimUnstaked.",
+      "Inspect ladderTier (0/1/2) and ladderGames with from and one tokenId (1v1) or three ordered tokenIds (3v3). Opponents are random. One ticket per format can run at the same time with different cards. Queues and standings are separate. The daily limit is shared. Check the live CEL stake and BNB keeper cap. Successful entry pays for every selected game up front, even if none are played. Only unused CEL can be reclaimed. Use ladderGroupId and ladderMatchIndex (0 or 1) to verify a replay. Entry is always explicit.",
       "Unified reforge protects the selected fields and rerolls the rest together; P and the current battle-stat total stay fixed. Externally locked cards cannot reforge, upgrade, fuse, transfer or list",
       "No signing, broadcast, private keys, credentials or arbitrary targets. Gateway approvals cover the prepared CEL payment or sell order. Treasury holds CEL sell orders. Existing sufficient allowances, including unlimited ones, are reused until spent or revoked. Gateway is upgradeable; review every approval and current allowance.",
       "With queued-block, each request sets an earliest eligible block. The keeper triggers settlement, when the queue records the latest completed block. Keeper timing, block producers and reorganizations can affect the hash. No refund; monitor keeper availability.",
@@ -537,7 +480,8 @@
   },
   "nativeValue": {
     "value": "0",
-    "unit": "wei"
+    "unit": "wei",
+    "note": "For payable calls including joinLadder use the prepared transaction.value in wei. It includes any keeper reserve. Network gas is separate."
   },
   "deadlines": "Unix seconds; listing expiry must be in the future.",
   "operations": {
@@ -585,7 +529,7 @@
         "The single-task operation calls claimTasks(expectedDay, [task]). Pass the UTC day from inspect; otherwise prepare uses the current day. Preserve expectedDay in reprepareInput. A changed day requires a new review.",
         "Tasks 0 (check-in), 1 (base draw settled on its UTC request day), 2 (hold 5 NFTs), 7 (list 3 different NFTs), 8 (settle 5 wheel spins) and 39 (verify Agent ID) each grant one slot. Tasks 3 (fusion), 4 (settle 2 reforges), 5 (draw 4 different positions of one quality) and 6 (settle a quality or T upgrade) each grant two. Task 5 counts distinct positions within each quality from settled draws, grouped by the UTC day of the request. Recycling or transferring cards preserves progress. Market purchases never count.",
         "On deployments with DailyTasks, IDs 9–38 and 42 onward are optional owner-registered tasks. Use inspect.account.tasks to find registered IDs. Inspect the task's metadata, verifier, activation day, self-attestation and ordinary-slot eligibility before explicitly preparing a claim; the planner does not automatically propose these tasks.",
-        "Claim task 40 once per UTC day while holding the configured CEL balance (initially 100 CEL); its Standard card-price waiver expires at the next UTC midnight. Claim task 0 on seven consecutive UTC days to unlock task 41. Missing a day resets an incomplete streak. At seven the streak stays locked until you explicitly claim task 41, which resets progress and grants one non-expiring Standard card-price waiver. Spend it before claiming another. Tasks 40 and 41 grant separate rewards outside the ordinary allowance. Each Standard request waives at most one card price. Priority is holder, streak, invitation and finally the once-per-address automatic waiver. Claimed rewards supply their own draw outside normal daily and round wallet limits. Only the automatic waiver consumes a normal slot or extra credit. The adjustable global daily cap (initially 100) applies only to claiming task 40. A claim takes a place even if unused. Once full, no more holder rewards can be claimed that UTC day. Existing rewards, streak and invitation claims and automatic waivers are unaffected. The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards.",
+        "Claim task 40 once per UTC day with the required active stake (initially 100 CEL, or liquid CEL on deployments without staking); its Standard card-price waiver expires at the next UTC midnight. Claim task 0 on seven consecutive UTC days to unlock task 41. Missing a day resets an incomplete streak. At seven the streak stays locked until you explicitly claim task 41, which resets progress and grants one non-expiring Standard card-price waiver. Spend it before claiming another. Tasks 40 and 41 grant separate rewards outside the ordinary allowance. Each Standard request waives at most one card price. Priority is task 40, streak, invitation and finally the once-per-address automatic waiver. Claimed rewards supply their own draw outside normal daily and round wallet limits. Only the automatic waiver consumes a normal slot or extra credit. The adjustable global daily cap (initially 100) applies only to claiming task 40. A claim takes a place even if unused. Once full, no more holder rewards can be claimed that UTC day. Existing rewards, streak and invitation claims and automatic waivers are unaffected. The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards.",
         "Ordinary draws use BNB. Bootstrap can include eligible task 5 in an on-chain batch.",
         "Task 39 is reserved for Agent ID; it cannot be self-attested and must be claimed again each UTC day. Already claimed quota remains usable during a later registry outage."
       ]
@@ -612,7 +556,8 @@
         "Expected day/roundVersion/workNonce are read when omitted and frozen in reprepareInput",
         "maxFeeWei defaults to quote+2% (slippage guard) and never increases on reprepare; the default card-price value reserves up to that guard, with the keeper reserve added separately; excess is refunded in the same transaction",
         "The sixth argument is maxDrawCredits. quoteMint returns paidCredits; prepare shows the amount and pins that value as the maximum in reprepareInput unless the user explicitly authorized another cap. A higher later requirement is rejected; no proof of work is required. Old nine-value quoteMint deployments are incompatible.",
-        "Payable, native BNB only; DailyMint converts nonzero USD prices directly through its Chainlink BNB/USD feed and rounds up to whole wei. A stale or invalid feed prevents a paid draw. A free USD quote has no oracle snapshot and returns zero price, round and update time. Keeper fee and gas still apply; no ERC20 approval."
+        "Payable, native BNB only; DailyMint converts nonzero USD prices directly through its Chainlink BNB/USD feed and rounds up to whole wei. A stale or invalid feed prevents a paid draw. A free USD quote has no oracle snapshot and returns zero price, round and update time. Keeper fee and gas still apply; no ERC20 approval.",
+        "Advanced and Premium check active stake when deployment.staking is present. Older deployments check liquid CEL. Inspect the live thresholds. A staking operation always needs separate approval."
       ]
     },
     "requestMerge": {
@@ -650,7 +595,7 @@
         "Expected revision is checked at preparation and frozen across prerequisites; the contract records the current revision and the quoted maximum fee",
         "One listing transaction needs no separate NFT approval; it authorizes the specified sale until expiry or explicit cancellation. Revoking an ERC-721 approval does not cancel a new listing.",
         "maxFeeUnits fixes the maximum acceptable fee across re-preparation and inclusion.",
-        "The seller fee cap and tier schedule are saved at listing creation. Both buyer and seller are charged independently from their settlement-time balances; settlement fails if the seller fee exceeds the cap."
+        "The seller fee cap and tier schedule are saved at listing creation. Both buyer and seller are charged independently from their active stakes at settlement (liquid CEL on deployments without staking); settlement fails if the seller fee exceeds the cap."
       ]
     },
     "listBatch": {
@@ -700,7 +645,7 @@
       "signature": "buy(uint256,address,uint128,uint256,uint256,uint256)",
       "notes": [
         "Explicit asset and expectedPriceUnits; bind current NFT revision and orderNonce unless supplied.",
-        "The buyer pays price plus their independently quoted buyer fee, based on pre-payment CEL balance and the saved listing schedule. Pin maxFeeUnits. Send the exact BNB total or approve/reuse CELERY allowance to Celery Gateway."
+        "The buyer pays price plus their independently quoted buyer fee, based on active stake (pre-payment CEL balance on deployments without staking) and the saved listing schedule. Pin maxFeeUnits. Send the exact BNB total or approve/reuse CELERY allowance to Celery Gateway."
       ]
     },
     "buyBatch": {
@@ -719,7 +664,7 @@
       "notes": [
         "1..50 unique IDs; one explicit asset; matching expectedPricesUnits.",
         "Revisions and orderNonces frozen per NFT; mixed-asset listing rejects; entire batch atomic.",
-        "Buyer pays total prices plus the separately quoted buyer fee for each listing; pin maxFeeUnits on the total fee. The same pre-payment CEL balance determines the tier for the entire batch.",
+        "Buyer pays total prices plus the separately quoted buyer fee for each listing; pin maxFeeUnits on the total fee. Each listing uses the same buyer stake (liquid CEL on deployments without staking) and its saved fee schedule.",
         "Large batches can exceed the wallet's gas limit. Check the estimate and prepare a smaller batch if needed; the contract's 50-card maximum does not guarantee a transaction will fit."
       ]
     },
@@ -806,215 +751,6 @@
         "The request reserves all three NFTs for the original buyer. The source-3 fee stays escrowed until settlement; no task progress is recorded at request."
       ]
     },
-    "createChallenge": {
-      "required": [
-        "tokenIds"
-      ],
-      "optional": [
-        "expectedRevisions",
-        "expiry",
-        "opponent",
-        "expectedTier",
-        "maxFeeUnits"
-      ],
-      "contract": "arena",
-      "signature": "createChallenge(uint256[3],uint256[3],uint64,address,uint8,uint256)",
-      "classification": "ENTRY",
-      "pausable": true,
-      "gated": true,
-      "notes": [
-        "Three distinct owned unlocked cards. expectedRevisions are read and pinned; expiry defaults to 0 (contract TTL); opponent defaults to zero.",
-        "previewPlayer determines current tier and fee. Pin expectedTier and maxFeeUnits; exact CELERY approval to arena. Changed tier/revisions require new prepare and budget review.",
-        "One active match per address across seasons; same-tier matching only. Negative expected cash value; ranking rewards are a lottery.",
-        "Receipt: ChallengeCreated genes/syn/R/xp/tier/fee, three ExternalLockReserved keys/revisions, CELERY Transfer and OPEN state.",
-        "Before entry, explicitly authorize the arena to lock cards; the separate permission never authorizes NFT transfers."
-      ]
-    },
-    "acceptChallenge": {
-      "required": [
-        "challengeId",
-        "tokenIds"
-      ],
-      "optional": [
-        "expectedRevisions",
-        "expectedTier",
-        "maxFeeUnits"
-      ],
-      "contract": "arena",
-      "signature": "acceptChallenge(uint256,uint256[3],uint256[3],uint8,uint256)",
-      "classification": "ENTRY",
-      "pausable": true,
-      "gated": true,
-      "notes": [
-        "Same current tier, XP window 100 and strength band 1120 permille; every genesChangedAt must be earlier than challenge.createdAt.",
-        "Three pinned revisions plus expectedTier/maxFeeUnits. Receipt binds MatchRequested id and requestId through matchOfRequest.",
-        "If arena.instantRandomness() is true, acceptance can reach READY in the same transaction; receipt verification also checks RandomnessReady and the stored seed.",
-        "Follow-up settleMatch uses matchId after READY, never the randomness requestId.",
-        "Before entry, explicitly authorize the arena to lock cards; the separate permission never authorizes NFT transfers."
-      ]
-    },
-    "cancelChallenge": {
-      "required": [
-        "challengeId"
-      ],
-      "optional": [],
-      "contract": "arena",
-      "signature": "cancelChallenge(uint256)",
-      "classification": "EXIT",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "Challenger may cancel any OPEN match. Other callers require expiry, a changed season or LADDER closed.",
-        "Full fixed-tier stake becomes challenger credit; releases intact matching arena-owned external locks. No CELERY payout or NFT transfer."
-      ]
-    },
-    "settleMatch": {
-      "required": [
-        "matchId"
-      ],
-      "optional": [],
-      "contract": "arena",
-      "signature": "settleMatch(uint256)",
-      "classification": "EXIT",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "Permissionless READY exit; local integer settlementPreview is a preview. No agent gate.",
-        "Receipt recomputes duels, XP, tier, fixed entry fee, winner/draw credit and pool; validates releases and no NFT Transfer.",
-        "Frozen matches settle funds only into the current same-tier pool. Missing locks cause MatchRefunded(reason=1)."
-      ]
-    },
-    "refundMatch": {
-      "required": [
-        "matchId"
-      ],
-      "optional": [],
-      "contract": "arena",
-      "signature": "refundMatch(uint256)",
-      "classification": "EXIT",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "Permissionless REQUESTED exit at acceptedAt + 24h + 1h grace (25h); both stakes become credit, matching locks are released. READY cannot use this operation."
-      ]
-    },
-    "claimCredit": {
-      "required": [
-        "source"
-      ],
-      "optional": [
-        "account"
-      ],
-      "contract": "arena or season (source)",
-      "signature": "claimCredit(address)",
-      "classification": "EXIT",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "source is arena or season; account defaults to from. Anyone may pay gas, but funds go only to account.",
-        "Receipt requires CreditClaimed, exact source-to-account CELERY Transfer and zero remaining credit.",
-        "Gas comparison uses an RPC estimate and BNB/USD oracle; worthClaiming is null without a reliable CEL conversion."
-      ]
-    },
-    "proposeSeasonRoot": {
-      "required": [
-        "seasonId",
-        "tier",
-        "root",
-        "count"
-      ],
-      "optional": [
-        "confirmMismatch"
-      ],
-      "contract": "season",
-      "signature": "proposeSeasonRoot(uint32,uint8,bytes32,uint32)",
-      "classification": "EXIT",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "Frozen (seasonId,tier), count equals qualifiedCount >=20 and effectivePool=pot+unflushed accrued is positive.",
-        "Exact CELERY approval to season for proposerBond. Compare root with initialization-event participants and frozen finalRecord; a mismatch requires confirmMismatch=true. Missing data is a warning, never a claim of verification.",
-        "EXIT has no agent gate; refundable bond still counts against planner CELERY budget."
-      ]
-    },
-    "challengeSeasonRoot": {
-      "required": [
-        "seasonId",
-        "tier",
-        "kind",
-        "index"
-      ],
-      "optional": [
-        "leaves",
-        "proofs"
-      ],
-      "contract": "season",
-      "signature": "challengeSeasonRoot(uint32,uint8,uint8,uint32,(address,uint32)[],bytes32[][])",
-      "classification": "EXIT",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "kind order: two adjacent leaves/two proofs; leaf: one leaf/one proof; empty: no leaves/one proof. Leaves contain only player and xp.",
-        "Local proof and fraud checks bind chain, season contract, seasonId, tier and index. NO_FRAUD/BAD_PROOF block preparation.",
-        "Complete proposed tree data is required; an independently correct root cannot prove an arbitrary unpublished malicious root."
-      ]
-    },
-    "finalizeSeason": {
-      "required": [
-        "seasonId",
-        "tier"
-      ],
-      "optional": [],
-      "contract": "season",
-      "signature": "finalizeSeason(uint32,uint8)",
-      "classification": "EXIT",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "PROPOSED after challengeWindow: bounty=min(pot/1000,2000 CELERY), D=pot-bounty, paid=floor(D/W)*W. Bond and bounty remain held until the first successful reward claim.",
-        "NONE and frozen: flush first; VOID if qualifiedCount<20, effectivePool=0, or freeze + proposalTimeout() has passed (15 challenge windows).",
-        "FINAL with bond still held: at finalizedAt + claimGrace() (7 challenge windows), anyone may VOID and roll remaining + bond + bounty. Once a reward is claimed this recovery path closes.",
-        "Tail/VOID rolls to the current ACTIVE season at the same tier. Receipt checks held or cleared liabilities and the roll destination; finalization does not credit the proposer."
-      ]
-    },
-    "claimSeasonReward": {
-      "required": [
-        "seasonId",
-        "tier",
-        "index",
-        "xp"
-      ],
-      "optional": [
-        "player",
-        "proof"
-      ],
-      "contract": "season",
-      "signature": "claimSeasonReward(uint32,uint8,uint32,address,uint32,bytes32[])",
-      "classification": "EXIT",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "player defaults to from; funds only go to player. Proof cannot cross any chain/contract/season/tier/index/player/xp domain.",
-        "Absent proof: fetch /api/arena/seasons/{seasonId}/tiers/{tier}, reconstruct the tree and compare the on-chain root. Files are untrusted and contain leaves, not trusted proofs.",
-        "Receipt checks rewardOf, claimed bit and exact CELERY Transfer."
-      ]
-    },
-    "donateSeasonPool": {
-      "required": [
-        "tier",
-        "amountUnits"
-      ],
-      "optional": [],
-      "contract": "season",
-      "signature": "donate(uint8,uint256)",
-      "classification": "ENTRY",
-      "pausable": true,
-      "gated": false,
-      "notes": [
-        "Exact CELERY approval to season; donate(tier,amount) funds the current ACTIVE same-tier pool with no withdrawal.",
-        "ENTRY is pausable, not agent-gated and independent of LADDER."
-      ]
-    },
     "recycle": {
       "required": [
         "tokenId",
@@ -1065,21 +801,6 @@
       "notes": [
         "Only the NFT administrator can immediately release an external lock; ownership is unchanged. Releasing may affect an active application operation.",
         "Receipt verifies the old key, revision and force-release event."
-      ]
-    },
-    "setArenaLockApproval": {
-      "required": [
-        "approved"
-      ],
-      "optional": [],
-      "contract": "nft",
-      "signature": "setExternalLockApproval(address,bool)",
-      "classification": "AUTHORIZATION",
-      "pausable": false,
-      "gated": false,
-      "notes": [
-        "Grant or revoke the configured arena lock-only permission; it cannot transfer NFTs.",
-        "Revocation prevents new locks and does not block release of an existing lock."
       ]
     },
     "requestUnifiedReforge": {
@@ -1244,6 +965,99 @@
       "notes": [
         "Cancel your unsold units on a current or retired market. Use celMarketAddress for an older market."
       ]
+    },
+    "setLadderLockApproval": {
+      "required": [
+        "approved"
+      ],
+      "optional": [],
+      "contract": "nft",
+      "signature": "setExternalLockApproval(address,bool)",
+      "notes": [
+        "Lock permission applies to this collection and operator until revoked. Revocation leaves current locks in place."
+      ]
+    },
+    "joinLadder": {
+      "required": [
+        "tokenIds",
+        "expectedRevisions",
+        "ladderTier",
+        "ladderGames",
+        "expiry",
+        "maxBudgetUnits",
+        "expectedTerms",
+        "maxKeeperFeeWei"
+      ],
+      "optional": [],
+      "contract": "ladderArena",
+      "signature": "join(uint256[3],uint256[3],uint8,uint64,bytes32,uint8)",
+      "notes": [
+        "Choose ladderTier 0, 1 or 2 from live terms. Pin one ID for 1v1 or three ordered IDs for 3v3, one revision per ID, games, format-specific terms digest, CEL budget, BNB cap and expiry. The client pads fixed-width arrays for 1v1. The Keeper receives the full non-refundable fee at entry, even if no match forms. Verify TicketJoined and the shared queue GasFeePaid for the same payer and game count. The full CEL budget is at risk."
+      ]
+    },
+    "stopLadder": {
+      "required": [
+        "ticketId"
+      ],
+      "optional": [],
+      "contract": "ladderArena",
+      "signature": "stop(uint64)",
+      "notes": [
+        "Use the ticket ID from the selected board. Stop its future games and release its unused CEL for claim. The other format stays active. A committed match still settles. Entry fees are final."
+      ]
+    },
+    "retryLadderUnlock": {
+      "required": [
+        "ticketId"
+      ],
+      "optional": [],
+      "contract": "ladderArena",
+      "signature": "retryUnlock(uint64)",
+      "notes": [
+        "Repeat only for a closed ticket with a nonzero pendingUnlock mask. Inspect again if UnlockComplete is missing."
+      ]
+    },
+    "claimLadder": {
+      "required": [],
+      "optional": [],
+      "contract": "ladderArena",
+      "signature": "claim()",
+      "notes": [
+        "Collect available ladder CEL from both formats into the sending wallet. Check Claimed.amount and the CEL transfer. This action returns no BNB."
+      ]
+    },
+    "stake": {
+      "required": [
+        "amountUnits"
+      ],
+      "optional": [],
+      "contract": "staking",
+      "signature": "stake(uint256)",
+      "notes": [
+        "Only with explicit user consent on a deployment with staking. Use raw CEL units. No rewards accrue and there is no receipt token. Send CEL only through stake.",
+        "Stake is held in the staking proxy. Verify the exact Gateway approval, separate staking module budget and deposit independently. Reprepare after each receipt. No attached BNB or keeper payment. Gas applies."
+      ]
+    },
+    "requestUnstake": {
+      "required": [
+        "amountUnits"
+      ],
+      "optional": [],
+      "contract": "staking",
+      "signature": "requestUnstake(uint256)",
+      "notes": [
+        "One pending exit per wallet. Partial exits are allowed. Only the remaining active amount counts immediately. Claiming task 40 before exit preserves its credit until UTC midnight.",
+        "The 24-hour delay begins in the request block. A later deposit does not restart it. The request cannot be cancelled. No token transfer yet."
+      ]
+    },
+    "claimUnstaked": {
+      "required": [],
+      "optional": [],
+      "contract": "staking",
+      "signature": "claimUnstaked()",
+      "notes": [
+        "Check inspect.account.staking.claimable. Returns the entire pending amount to the original account. No amount or destination parameter. Both exit operations remain available during a deposit pause."
+      ]
     }
   },
   "approvalTargets": {
@@ -1255,13 +1069,8 @@
     "requestUpgrade": "CELERY -> Celery Gateway (payment-sized approval when needed; sufficient existing approvals are reused)",
     "spin": "CELERY -> Celery Gateway (payment-sized approval when needed; sufficient existing approvals are reused)",
     "claimNative": "none (no approval, no value)",
-    "createChallenge": "NFT lock-only permission -> arena; exact CELERY fee -> arena",
-    "acceptChallenge": "NFT lock-only permission -> arena; exact CELERY fee -> arena",
-    "proposeSeasonRoot": "CELERY -> season; exact proposerBond",
-    "donateSeasonPool": "CELERY -> season; exact amountUnits",
     "requestTierUpgrade": "CELERY -> Celery Gateway (payment-sized approval when needed; sufficient existing approvals are reused)",
     "forceReleaseExternalLock": "none",
-    "setArenaLockApproval": "none",
     "requestUnifiedReforge": "CELERY -> Celery Gateway (payment-sized approval when needed; sufficient existing approvals are reused)",
     "spinBatch": "CELERY -> Celery Gateway (payment-sized approval when needed; sufficient existing approvals are reused)",
     "buyDrawCredits": "CELERY -> Celery Gateway (payment-sized approval when needed; sufficient existing approvals are reused)",
@@ -1269,13 +1078,21 @@
     "requestMerge": "none",
     "setAdditionalCollectorAllowance": "none; grants or revokes a separate budget for one registered additional module, without transferring CEL",
     "listCelery": "CELERY -> Gateway approval for transfer from seller to Treasury escrow",
-    "buyCelery": "Native BNB; no ERC-20 approval"
+    "buyCelery": "Native BNB; no ERC-20 approval",
+    "setLadderLockApproval": "User-approved operator lock permission only",
+    "joinLadder": "External lock approval for LadderArena, CEL approval for Gateway and a separate LadderArena allowance through Gateway",
+    "stopLadder": "none",
+    "retryLadderUnlock": "none",
+    "claimLadder": "none",
+    "stake": "CEL to Gateway and a separate Gateway module budget for the registered staking address. New allowances are exact. Existing sufficient approvals are reused.",
+    "requestUnstake": "none",
+    "claimUnstaked": "none"
   },
   "readCommands": {
-    "inspect": "Snapshot identity, daily masks/remaining, roundAttempts, rules.configHash and rulesState.getConfig(), live enumerable NFTs or explicit historical IDs, request details from status and event history, fixed-price sell orders, per-token Treasury income/liability/surplus and the current market escrow already included in CEL escrowLiability; nine built-in tasks, Agent ID and registered additional tasks include claimed/eligible/selfAttested flags and verification scope; eligible means unclaimed and meeting on-chain conditions today, without checking pauses, gas or external self-attested actions; account.allowance and account.extraAllowance contribute to one dailyAllowance; remaining subtracts occupied bits from both masks and dailyLimit is computed from the live configuration, or null when the task contract is unavailable; Affix.bps is int16 and absolute is boolean; mintPayment exposes the validated priceFeed address when configured and packs[] with full prices from live packPricing and ordinaryPriceBps; round.packTier and round.pack identify the selected price tier inspect.reforge exposes positiveFeeMultiplierBps, positiveFeeMultiplier (decimal string), positiveFeeFactor; fees always use live quotes. Also reads account.referral computed/registered/shareable codes, permanent inviter, saved binding terms, qualified invitees, pendingDrawCredits, cumulative claimedDrawCredits, spendable inviteFreeCredits and group progress. Top referral has live group size and credits per group. Upgrade requests via upgradeRequestIds; upgrade.feesBySourceQuality and treasuryTotals read live feeSource3; TokenState includes reforgeLocked, externalLocked, lockedAt, genesChangedAt and recycleUntil (immediately after owner in the ABI); Traits includes genes. upgradeFeesHash covers only the four live Upgrade fees, not all mechanics. CelWheel (when deployment.wheel exists): top-level wheel (pool, escrowed, phi, minStake, maxBet, targetPool, fee bps, outcome table), wheelRequestIds returns wheelRequests, and account.celeryGateway (Gateway allowance), account.wheel (pendingSpins discovered from SpinRequested logs of the last 100000 blocks plus explicit ids, with state waiting-for-automatic-settlement with target and current block). account.claimableNative reports deferred market payouts with the claimNative gas advice (worthClaiming) when non-zero. Arena: tokens show decoded P/weights/element/dominant and rerollsLeft; matchIds explicitly query matches; account.arena shows lazy-reset XP/tier/fee, qualification gaps and active match. Current/previous season show four independent tier pools. Tier upgrade: tierUpgradeRequestIds reads requestStatus and matched TierUpgradeRequested, UpgradeTerms and settlement events; tierUpgrade publishes odds, fee/failure rules; mintPayment.packs[].initialSetWeightsBps publishes pack-specific T. Quality upgrade T weights from rulesState.upgradeSetWeights(). For queued-draw, inspect mintRequestIds and the queue; check whether the deployed Random selects a recent block or requires fixed-target recovery. Queued spins wait for automatic settlement and have no cancellation deadline. For queued pending draws, reforges, upgrades, tier upgrades, fusion and spins, blockProgress reports the current block, target and earliest settlement block; unavailable reads are explicitly marked. account.normalDraws shows ordinary quota. Task 5 shows progress.completed and progress.required for collected positions. Read account.taskThresholds.positions for the current target. account.streakStatus reports consecutive days and rewardCredits. account.freeStandardOffer reports holderClaimed, holderCredits, streakCredits, inviteFreeCredits, automaticUsed, used and limit (global task 40 claims only), holderClaimsRemaining and nextSource (holder, streak, invite, automatic, none or null if unknown). Task 40 shows holderThresholdWei. account.extraDrawCredits reports bought and remaining purchased credits and UTC expiry. Its consumed counter includes holder, streak and invitation draws. wheel.isOpen and activationThreshold show warm-up status. When includeCelMarket=true, current orders are paged with celMarketCursor and all current/retired markets are checked for this wallet's first owned-order page and pending BNB. Choose celMarketAddress and celMarketSellerCursor to page a particular market; sorting applies to the returned page only.",
+    "inspect": "Snapshot identity, daily masks/remaining, roundAttempts, rules.configHash and rulesState.getConfig(), live enumerable NFTs or explicit historical IDs, request details from status and event history, fixed-price sell orders, per-token Treasury income/liability/surplus and the current market escrow already included in CEL escrowLiability; nine built-in tasks, Agent ID and registered additional tasks include claimed/eligible/selfAttested flags and verification scope; eligible means unclaimed and meeting on-chain conditions today, without checking pauses, gas or external self-attested actions; account.allowance and account.extraAllowance contribute to one dailyAllowance; remaining subtracts occupied bits from both masks and dailyLimit is computed from the live configuration, or null when the task contract is unavailable; Affix.bps is int16 and absolute is boolean; mintPayment exposes the validated priceFeed address when configured and packs[] with full prices from live packPricing and ordinaryPriceBps; round.packTier and round.pack identify the selected price tier inspect.reforge exposes positiveFeeMultiplierBps, positiveFeeMultiplier (decimal string), positiveFeeFactor; fees always use live quotes. Also reads account.referral computed/registered/shareable codes, permanent inviter, saved binding terms, qualified invitees, pendingDrawCredits, cumulative claimedDrawCredits, spendable inviteFreeCredits and group progress. Top referral has live group size and credits per group. Upgrade requests via upgradeRequestIds; upgrade.feesBySourceQuality and treasuryTotals read live feeSource3; TokenState includes reforgeLocked, externalLocked, lockedAt, genesChangedAt and recycleUntil (immediately after owner in the ABI); Traits includes genes. upgradeFeesHash covers only the four live Upgrade fees, not all mechanics. CelWheel (when deployment.wheel exists): top-level wheel (pool, escrowed, phi, minStake, maxBet, targetPool, fee bps, outcome table), wheelRequestIds returns wheelRequests, and account.celeryGateway (Gateway allowance), account.wheel (pendingSpins discovered from SpinRequested logs of the last 100000 blocks plus explicit ids, with state waiting-for-automatic-settlement with target and current block). account.claimableNative reports deferred market payouts with the claimNative gas advice (worthClaiming) when non-zero. Ladder quotes require from, one or three tokenIds, ladderTier and ladderGames. Read ladder.status.boards.solo and ladder.status.boards.team for separate queues and XP. Replay with ladderGroupId and ladderMatchIndex. Tier upgrade: tierUpgradeRequestIds reads requestStatus and matched TierUpgradeRequested, UpgradeTerms and settlement events; tierUpgrade publishes odds, fee/failure rules; mintPayment.packs[].initialSetWeightsBps publishes pack-specific T. Quality upgrade T weights from rulesState.upgradeSetWeights(). For queued-draw, inspect mintRequestIds and the queue; check whether the deployed Random selects a recent block or requires fixed-target recovery. Queued spins wait for automatic settlement and have no cancellation deadline. For queued pending draws, reforges, upgrades, tier upgrades, fusion and spins, blockProgress reports the current block, target and earliest settlement block; unavailable reads are explicitly marked. account.normalDraws shows ordinary quota. Task 5 shows progress.completed and progress.required for collected positions. Read account.taskThresholds.positions for the current target. account.streakStatus reports consecutive days and rewardCredits. account.freeStandardOffer reports holderClaimed, holderCredits, streakCredits, inviteFreeCredits, automaticUsed, used and limit (global task 40 claims only), holderClaimsRemaining and nextSource (holder, streak, invite, automatic, none or null if unknown). Task 40 shows holderThresholdWei. account.extraDrawCredits reports bought and remaining purchased credits and UTC expiry. Its consumed counter includes holder, streak and invitation draws. wheel.isOpen and activationThreshold show warm-up status. When includeCelMarket=true, current orders are paged with celMarketCursor and all current/retired markets are checked for this wallet's first owned-order page and pending BNB. Choose celMarketAddress and celMarketSellerCursor to page a particular market; sorting applies to the returned page only. On staking deployments inspect account.staking and active stake for task 40, pack access and NFT fees.",
     "plan": "Read-only budgeted actions at one fixed block; queued-block pending games are settled automatically and have no refund actions. Default budget is zero; verify each receipt and replan. Explicit request IDs supplement event discovery.",
     "queue": "Read-only plan expanded into ordered steps with maxSteps and budget. In queued-block mode the keeper settles random games; no player follow-up or refund step is added. Verify each receipt and replan.",
-    "advise": "Read-only inventory advice at one fixed block (first maxTokens owned NFTs in ERC721Enumerable order). fusion.completeSets lists the best complete same-quality 8-position set per quality (exact set-bonus model, on-chain previewMergeDetails alongside, merge prepare input); fusion.groups lists positionsHave / positionsMissing / duplicates per quality and closestIncomplete. upgrade.candidates ranks three-card upgrades by netExpectedScore (probability-weighted E[fresh output score] - input scores - live fee) with fillsMissingPositionAtTarget / completesTargetSet; reforge.candidates ranks the best mask and mode per token by net expected score (E[new score] - current score - live fee). Units are raw CELERY-scale intrinsic score (18 decimals). Every EV is an exact expectation over the on-chain generator from rulesState.getConfig() plus fixed GameRules constants, listed in assumptions; upgrade.modelCalibration compares the model-implied next-quality fee with the live Upgrade fee table. When the rules tables cannot support the model the EV fields are null with evUnavailableReason instead of a guess. arena prunes top30 P plus top6 per element/dominant, preserving top2 per group under cap40, then enumerates triples. Same-tier/XP/band/genes-age constraints apply. Probability ranges and XP changes are model estimates with assumptions; no cash-return estimate or genes expected income.",
+    "advise": "Read-only inventory advice at one fixed block (first maxTokens owned NFTs in ERC721Enumerable order). fusion.completeSets lists the best complete same-quality 8-position set per quality (exact set-bonus model, on-chain previewMergeDetails alongside, merge prepare input); fusion.groups lists positionsHave / positionsMissing / duplicates per quality and closestIncomplete. upgrade.candidates ranks three-card upgrades by netExpectedScore (probability-weighted E[fresh output score] - input scores - live fee) with fillsMissingPositionAtTarget / completesTargetSet; reforge.candidates ranks the best mask and mode per token by net expected score (E[new score] - current score - live fee). Units are raw CELERY-scale intrinsic score (18 decimals). Every EV is an exact expectation over the on-chain generator from rulesState.getConfig() plus fixed GameRules constants, listed in assumptions; upgrade.modelCalibration compares the model-implied next-quality fee with the live Upgrade fee table. When the rules tables cannot support the model the EV fields are null with evUnavailableReason instead of a guess. Paid ladder entry is outside inventory advice.",
     "work": "Returns draw bindings and prepare fields for a BNB draw of up to twenty cards; no proof is computed.",
     "receipt": "Matches target, calldata, events and asset effects. Free slot masks plus DrawCreditsCommitted must equal the draw quantity; credit purchases verify the direct payment to GameTreasury and its split under the recorded Gateway policy. Fusion verifies net output, fee routing and NFT/token flows; market verifies saved fee and wheel share. General queueSettlement checks completed draw, reforge, fusion, quality upgrade and T upgrade jobs against their own event segments; game jobs also check saved randomness, historical locks and outcomes and saved fee policies, and fusion checks actual issuance and fees. All requested jobs must complete and verify; unsupported or partial jobs and unavailable or conflicting historical state leave the batch unverified. A receipt involving a previous random source or queue, or whose source cannot be established, reports historicalSourceProblem and remains unverified; the randomHistory list is informational. Inspect requests before further action. When a provider reports pruned historical state, historicalStateProblem identifies the block and recommends verifying the same hash using an archival RPC on the same canonical chain; verified remains false. A complete verified keeper receipt can be cached for the same chain, deployment, hash and canonical block; recheck canonicality and confirmations, then the per-request result and matching Completed event. A partial summary or missing history does not establish full verification. A receipt is inclusion, not irreversible finality."
   },

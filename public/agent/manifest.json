@@ -20,14 +20,15 @@
     "reforge",
     "fusion",
     "market",
-    "upgrade",
-    "gameplayRegistry",
-    "controllerGuard",
+    "gate",
+    "registry",
     "random",
-    "settlementQueue"
+    "upgrade",
+    "controllerGuard"
   ],
   "optionalContracts": [
-    "celMarket",
+    "staking",
+    "settlementQueue",
     "wheel",
     "wheelStatistics",
     "attributes",
@@ -35,14 +36,10 @@
     "coreUpgradeManager",
     "tasks",
     "vault",
-    "arena",
-    "arenaRandom",
-    "arenaVrf",
-    "season",
-    "battleRules",
-    "ladderBook",
-    "gate",
-    "registry"
+    "gameplayRegistry",
+    "celMarket",
+    "ladderArena",
+    "ladderQueue"
   ],
   "abi": "/agent/abis.json",
   "abiKeys": [
@@ -55,6 +52,7 @@
     "attributes",
     "renderer",
     "celery",
+    "staking",
     "treasury",
     "vault",
     "gateway",
@@ -70,16 +68,12 @@
     "wheel",
     "wheelStatistics",
     "random",
-    "arenaRandom",
     "settlementQueue",
-    "arena",
-    "season",
-    "battleRules",
-    "ladderBook",
+    "ladderArena",
+    "ladderQueue",
     "aggregator",
     "gate",
-    "registry",
-    "arenaVrf"
+    "registry"
   ],
   "cli": {
     "repositoryPath": "protocol/scripts/agent.mjs",
@@ -94,7 +88,7 @@
       "queue",
       "advise"
     ],
-    "operationCount": 40,
+    "operationCount": 36,
     "defaultBaseUrl": "http://127.0.0.1:5174",
     "readPrepareOnly": true,
     "acceptsPrivateKeys": false,
@@ -121,7 +115,7 @@
     "readOnlyPlanners": {
       "plan": "ordered next actions with exact prepare inputs, honors a budget (default zero spend), dry-run through prepare",
       "queue": "plan's snapshot expanded into an ordered to-do list: every step with exact prepare input, requires, worst-case cost; a suggestion not an authorization, receipt verified=true then replan after each step",
-      "advise": "fusion set completion plus upgrade/reforge expected value with explicit assumptions; arena lineups, probability/XP estimates and genes costs with assumptions, no cash-return estimate"
+      "advise": "Fusion set completion and upgrade or reforge estimates. Paid ladder entry is always manual."
     },
     "mcp": {
       "repositoryPath": "protocol/scripts/mcp-server.mjs",
@@ -166,7 +160,7 @@
     "mcp": "/agent/celery/references/mcp.md",
     "quickstart": "/agent/celery/references/quickstart.md"
   },
-  "randomness": "queued-block sets an earliest future block. Only the funded keeper triggers settlement for the original player; the queue records the latest completed eligible block. Wheel jobs are FIFO and other jobs may settle independently; direct finishes, refunds and rerolls are unavailable. Keeper timing and validators can influence the hash; a blocked wheel head or keeper outage can delay settlement. The experimental arena uses a separate randomness source.",
+  "randomness": "queued-block sets an earliest future block. Only the funded keeper triggers settlement for the original player; the queue records the latest completed eligible block. Wheel jobs are FIFO and other jobs may settle independently; direct finishes, refunds and rerolls are unavailable. Keeper timing and validators can influence the hash; a blocked wheel head or keeper outage can delay settlement. Ladder groups use one shared Random request per group. Anyone may settle a match after the keeper records its seed.",
   "transport": {
     "relativeRPC": "Site mode uses deployment.rpcUrl; BSC production points directly to a public RPC. Relative URLs are resolved against the baseUrl origin for local simulation.",
     "snapshot": "read/simulate at fixed block; preserve reprepareInput across prerequisites",
@@ -178,7 +172,9 @@
     "31337": "Explicit localSimulation, private endpoints, test registry/signers and local queue keeper; no real Binance service."
   },
   "governance": {
-    "acceptOwnershipTargets": ["coreUpgradeManager"],
+    "acceptOwnershipTargets": [
+      "coreUpgradeManager"
+    ],
     "rule": "The Core owner manages the modules, including the BNB/USD feed on DailyMint. Only CoreUpgradeManager accepts an ownership handoff. The public player client excludes administrative operations."
   },
   "verification": "receipt verified=true plus fresh inspect; hash alone is not success",
@@ -213,73 +209,6 @@
     },
     "unified": "requestUnifiedReforge rerolls unprotected affixes and battle attributes in one request and use; bits 0..2 affixes, 3 ATK, 4 DEF, 5 SPD, 6 element. Protecting one stat plus an existing affix or the element is valid and uses two items of the shared allowance. The current implementation accepts zero, one or all three protected stats, but rejects exactly two. At least one item must reroll. T growth is preserved."
   },
-  "arena": {
-    "version": "arena-0.2",
-    "battleSpecVersion": 2,
-    "sigma": 600,
-    "bandPermille": 1120,
-    "resBonus": 40,
-    "roleBonus": 30,
-    "synCap": 80,
-    "kFactor": 24,
-    "kFirst": 36,
-    "firstGames": 10,
-    "handPoints": 300,
-    "ratingWindow": 100,
-    "xpInit": 1000,
-    "xpFloor": 600,
-    "xpCeiling": 3000,
-    "resetDivisor": 2,
-    "tierMinXp": [
-      600,
-      960,
-      1020,
-      1080
-    ],
-    "entryFeesRaw": [
-      "5000000000000000000",
-      "10000000000000000000",
-      "15000000000000000000",
-      "20000000000000000000"
-    ],
-    "minGames": 20,
-    "minDistinct": 10,
-    "minTierGames": 10,
-    "minTierDistinct": 6,
-    "minQualified": 20,
-    "lowGamesM": 10,
-    "pairCap": 3,
-    "winnerBps": 8000,
-    "drawBps": 4000,
-    "rewardCurve": 1,
-    "tierNames": [
-      "启程",
-      "竞锋",
-      "凌云",
-      "巅峰"
-    ],
-    "seasonLengthSeconds": 1209600,
-    "graceSeconds": 172800,
-    "challengeTtlSeconds": 86400,
-    "dailyCap": 20,
-    "excludedAccounts": [],
-    "sameTierOnly": true,
-    "maxActivePerPlayer": 1,
-    "promotionShieldGames": 0,
-    "seasonTierFloor": false,
-    "season": {
-      "poolMode": "PER_TIER",
-      "trees": "ONE_PER_TIER",
-      "proposerBondRaw": "500000000000000000000",
-      "challengeWindowSeconds": 172800,
-      "bountyBps": 10,
-      "bountyCapRaw": "2000000000000000000000"
-    },
-    "linearCurve": "floor(D/(n*(n+1)/2)) * (n-index)",
-    "exitsIgnoreEntryPauses": true,
-    "entryOptIn": true,
-    "seasonFiles": "/api/arena/seasons/{seasonId}/tiers/{tier}"
-  },
   "recycle": {
     "baseBps": 7000,
     "middleBps": 5000,
@@ -312,7 +241,7 @@
     ],
     "quickstart": "/agent/celery/references/quickstart.md",
     "defaultOptionalEntries": false,
-    "ladderStatus": "preview-only; experimental arena is not part of the main routine",
+    "ladderStatus": "Free practice at /ladder. Only a configured deployment offers paid entry. Check inspect.ladder before spending.",
     "wheelBranch": {
       "requires": [
         "deployed-wheel",
@@ -337,7 +266,7 @@
       "unified-reforge",
       "three-matching-card-upgrade",
       "market-trade",
-      "inspect-battle-attributes-and-plan-future-ladder-lineup"
+      "inspect-battle-attributes-and-practice-ladder-lineup"
     ],
     "battleAttributes": {
       "source": "NFT traits.genes; inspect.tokens[].genes",
@@ -355,7 +284,7 @@
         "Dew",
         "Wind"
       ],
-      "availability": "attributes are visible; main-site ladder entry is preview only"
+      "availability": "Free practice uses the effective stats of the selected cards. Paid matches lock three NFTs."
     }
   },
   "queuedDraw": {
@@ -374,6 +303,18 @@
     "targetDelayBlocks": 1,
     "mainPathReference": "/agent/celery/references/quickstart.md#queued-draws-chain-operations",
     "automaticSettlement": true
+  },
+  "staking": {
+    "availability": "Only if deployment.staking is present. Older deployments use liquid CEL for eligibility.",
+    "collectorSource": 7,
+    "decimals": 18,
+    "unstakeSeconds": 86400,
+    "benefits": [
+      "task 40",
+      "Advanced and Premium access",
+      "NFT trading fee tiers"
+    ],
+    "terms": "Only active stake counts. One pending exit per wallet. Requesting an exit removes that amount immediately. Claim it after 24 hours. No yield. Separate Gateway and staking module authorizations."
   },
   "drawTiers": {
     "tiers": [
@@ -423,15 +364,32 @@
     "sharedDiscountsAndQuota": true,
     "standardCardPriceWaiver": {
       "maxPerRequest": 1,
-      "priority": ["task40", "task41", "invite", "automaticOncePerAddress"],
-      "terms": "Eligible addresses can receive an automatic first Standard card-price waiver using a regular slot or extra credit. Claimed holder, streak and invitation rewards provide separate slots. Check inspect.account.freeStandardOffer and mint.quoteMint for the buyer and quantity. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded."
+      "priority": [
+        "task40",
+        "task41",
+        "invite",
+        "automaticOncePerAddress"
+      ],
+      "terms": "Eligible addresses can receive an automatic first Standard card-price waiver using a regular slot or extra credit. Claimed task 40, streak and invitation rewards provide separate slots. Check inspect.account.freeStandardOffer and mint.quoteMint for the buyer and quantity. Keeper prepayment and transaction gas still cost BNB. Draws are random and accepted requests cannot be cancelled or refunded."
     },
     "dailySlots": {
       "initial": 6,
       "maxWithoutAgentId": 19,
       "maxWithAgentId": 20,
-      "oneSlotTaskIds": [0, 1, 2, 7, 8, 39],
-      "twoSlotTaskIds": [3, 4, 5, 6],
+      "oneSlotTaskIds": [
+        0,
+        1,
+        2,
+        7,
+        8,
+        39
+      ],
+      "twoSlotTaskIds": [
+        3,
+        4,
+        5,
+        6
+      ],
       "collectionTask": "Task 5 tracks distinct positions of one quality from settled draws on their UTC request day. Read tasks.collectionProgress and rules.taskThresholds for progress and target."
     },
     "reference": "/agent/celery/references/economy.json",
@@ -454,5 +412,38 @@
       "note": "Credits add slots. Check the live card quote and budget BNB for keeper prepayment and gas."
     }
   },
-  "staticDocumentation": "https://celery-pub.github.io/celery-agent/public/agent/"
+  "staticDocumentation": "https://celery-pub.github.io/celery-agent/public/agent/",
+  "ladder": {
+    "practice": "/ladder",
+    "formats": {
+      "1v1": {
+        "cards": 1,
+        "board": "solo",
+        "practice": "/ladder?format=1v1"
+      },
+      "3v3": {
+        "cards": 3,
+        "board": "team",
+        "practice": "/ladder"
+      }
+    },
+    "optional": true,
+    "contracts": [
+      "ladderArena",
+      "ladderQueue"
+    ],
+    "deploymentFields": [
+      "ladderFeeSource",
+      "ladderStartBlock"
+    ],
+    "queueLane": 0,
+    "actions": [
+      "setLadderLockApproval",
+      "joinLadder",
+      "stopLadder",
+      "retryLadderUnlock",
+      "claimLadder"
+    ],
+    "rules": "Only the same format and stake match. Opponents are drawn after grouping. Each format has separate XP and standings. Each wallet can queue once per format at the same time with different cards. The season, daily cap and claimable CEL are shared. Read current terms, version, stake, fee, daily slots and ticket expiry from the ladder quote. Practice has no locks, payment or XP."
+  }
 }

@@ -17,6 +17,11 @@
   "fusionSpreadBps": 1000,
   "randomnessMode": "queued-block",
   "drawMode": "queued-draw",
+  "gameplayHistory": {
+    "reforge": [],
+    "upgrade": [],
+    "fusion": []
+  },
   "marketHistory": [],
   "celMarketHistory": [],
   "randomHistory": [],
@@ -47,5 +52,12 @@
   "wheel": "0xe36b08C947692C5DB1Ab8169fd56385BB424432a",
   "wheelStatistics": "0xe36b08C947692C5DB1Ab8169fd56385BB424432a",
   "gate": "0x2766f0f95358e5EC64C68122c23Ae97c0c5aCeb7",
-  "registry": "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F"
+  "registry": "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F",
+  "ladderArena": "0xB37aC70917509F2e30fCD85Beb7052b06B0A04F0",
+  "ladderQueue": "0xe7e989a62C08e0fEeC10c2F8Ec196b1de83060b9",
+  "ladderStartBlock": "141204864",
+  "ladderFeeSource": 6,
+  "staking": "0xA49D9485c0C5a3DC9a060F869D6A4AD8986410E5",
+  "stakingStartBlock": "141204848",
+  "stakingSource": 7
 }

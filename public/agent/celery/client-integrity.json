@@ -2,10 +2,10 @@
   "algorithm": "sha256",
   "profile": "player",
   "files": {
-    "agent.mjs": "3326bb53b2b1db4c87b2eaa94895fb4236610d870e0de82021e7f6f71d372486",
+    "agent.mjs": "e279911557a5b5890646beba7103654bf3c57f7ef18bcbe8ce8f8bb8dff8c519",
     "package.json": "0f8d16da3060515398599d83a399a7fb5c7f3584511825c21a389c4ebcaeb9eb",
     "package-lock.json": "b184f06906efc13196e0e5702274f3ab3a03577d3159d8d4f067cc097bed82c9",
-    "mcp-server.mjs": "65cd3cc1f71441347f576f9d278756e8df270ce4255a98f7735198a0ddb6260a"
+    "mcp-server.mjs": "f0ad7464a9981ed5bdca00e11396cb221082d78beccebd87b55677a581f19d0a"
   },
   "sources": {
     "agent.mjs": "/agent/celery/agent.mjs",

@@ -32,6 +32,14 @@
       "Fuse8 positions to issue first CELERY through the real formula"
     ]
   },
+  "staking": {
+    "enabledBy": "deployment.staking",
+    "eligibility": "active stake only, or liquid CEL on deployments without staking",
+    "benefits": ["task 40", "Advanced and Premium access", "NFT buyer and seller fees"],
+    "cooldownSeconds": 86400,
+    "maxPendingExits": 1,
+    "terms": "No yield. Deposit through the Gateway and staking module approvals. Requesting an exit immediately removes that amount from eligibility. The original account must claim it after the cooldown."
+  },
   "daily": {
     "base": 3,
     "tasks": [
@@ -45,7 +53,17 @@
       "Successfully list three different cards today",
       "Settle five wheel spins today (batch members count individually)"
     ],
-    "drawSlotsByTask0To8": [1, 1, 1, 2, 2, 2, 2, 1, 1],
+    "drawSlotsByTask0To8": [
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      2,
+      1,
+      1
+    ],
     "max": 20,
     "maxWithoutAgentId": 19,
     "maxBatch": 20,
@@ -66,7 +84,7 @@
     ],
     "feeMultipliersNote": "These initial multipliers use one quarter of the full pack price as their unit: 2 means 50%, 3 means 75%, and 4 means 100%. The first 12 BNB discount rates are configurable; all draw types and packs share one daily sequence, and draw 13 onward is always full price.",
     "unit": "Initial Standard full price is 6e17 USD18; each pack has an independently adjustable full price. Use packPricing and quoteMint.",
-    "batch": "Use at most one claimed Standard reward (holder, streak, invitation), then available task slots and finally purchased credits. Each request allows 1–20 cards. Round supply applies to every draw; the round wallet limit applies only to task/base slots.",
+    "batch": "Use at most one claimed Standard reward (task 40, streak, invitation), then available task slots and finally purchased credits. Each request allows 1–20 cards. Round supply applies to every draw; the round wallet limit applies only to task/base slots.",
     "randomMiss": false,
     "refund": "Queued requests cannot refund.",
     "extra": {
@@ -78,9 +96,9 @@
     "taskPayment": {
       "sharedQuota": true,
       "paymentAsset": "BNB",
-      "note": "Claim task 40 once per UTC day while holding the configured CEL balance (initially 100 CEL); its Standard card-price waiver expires at the next UTC midnight. Claim task 0 on seven consecutive UTC days to unlock task 41. Missing a day resets an incomplete streak. At seven the streak stays locked until you explicitly claim task 41, which resets progress and grants one non-expiring Standard card-price waiver. Spend it before claiming another. Tasks 40 and 41 grant separate rewards outside the ordinary allowance. Each Standard request waives at most one card price. Priority is holder, streak, invitation and finally the once-per-address automatic waiver. Claimed rewards supply their own draw outside normal daily and round wallet limits. Only the automatic waiver consumes a normal slot or extra credit. The adjustable global daily cap (initially 100) applies only to claiming task 40. A claim takes a place even if unused. Once full, no more holder rewards can be claimed that UTC day. Existing rewards, streak and invitation claims and automatic waivers are unaffected. Every draw advances the shared daily discount sequence. Keeper and network gas still require BNB. CELERY buys extra same-day credits."
+      "note": "Claim task 40 once per UTC day while meeting the active stake requirement (initially 100 CEL, or liquid CEL on deployments without staking); its Standard card-price waiver expires at the next UTC midnight. Claim task 0 on seven consecutive UTC days to unlock task 41. Missing a day resets an incomplete streak. At seven the streak stays locked until you explicitly claim task 41, which resets progress and grants one non-expiring Standard card-price waiver. Spend it before claiming another. Tasks 40 and 41 grant separate rewards outside the ordinary allowance. Each Standard request waives at most one card price. Priority is task 40, streak, invitation and finally the once-per-address automatic waiver. Claimed rewards supply their own draw outside normal daily and round wallet limits. Only the automatic waiver consumes a normal slot or extra credit. The adjustable global daily cap (initially 100) applies only to claiming task 40. A claim takes a place even if unused. Once full, no more holder rewards can be claimed that UTC day. Existing rewards, streak and invitation claims and automatic waivers are unaffected. Every draw advances the shared daily discount sequence. Keeper and network gas still require BNB. CELERY buys extra same-day credits."
     },
-    "maxDailyIncludingExtras": "The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards. Claimed holder, streak and invitation rewards and purchased credits can supply additional draws. Card and keeper fees apply separately.",
+    "maxDailyIncludingExtras": "The daily allowance starts at 6 slots (3 base + 3 extra). Built-in claims bring it to 19 without Agent ID or 20 with task 39. Each request holds at most 20 cards. Claimed task 40, streak and invitation rewards and purchased credits can supply additional draws. Card and keeper fees apply separately.",
     "taskUnlockCap": 9,
     "initialTaskTargets": {
       "holdNftCount": 5,
@@ -170,7 +188,7 @@
       "9.90",
       "20.625"
     ],
-    "packHoldRequirement": "Standard is open; Advanced/Premium require the live wallet CELERY balance to meet rules.packHoldThreshold at request time. Thresholds can change; existing requests still settle.",
+    "packHoldRequirement": "Standard is open; Advanced/Premium require the active CEL stake (liquid CEL on deployments without staking) to meet rules.packHoldThreshold at request time. Thresholds can change; existing requests still settle.",
     "maxNote": "The limit applies to ordinary slots. Purchased credits expire at the next UTC midnight and have no daily purchase cap. Invitation rewards never expire.",
     "purchasedCredits": {
       "expiry": "next UTC midnight",
@@ -374,7 +392,7 @@
     "nftMarketBaseBps": 300,
     "celOrderBuyerBps": 500,
     "celOrderSellerBps": 500,
-    "market": "Each NFT buyer and seller pays a separate fee based on their own settlement-time CEL balance. Initial rates are 3% below 1000 CEL, 2% at 1000 CEL and 1% at 10000 CEL. Each order snapshots the tier schedule, creator fee cap and Gateway distribution policy. Each fee rounds up in raw units. Buyer pays price plus buyer fee; seller receives price minus seller fee. CEL fees initially split equally between wheel and Treasury; BNB fees initially go to Treasury."
+    "market": "Each NFT buyer and seller pays a separate fee based on their own settlement-time active stake (liquid CEL on deployments without staking). Initial rates are 3% below 1000 CEL, 2% at 1000 CEL and 1% at 10000 CEL. Each order snapshots the tier schedule, creator fee cap and Gateway distribution policy. Each fee rounds up in raw units. Buyer pays price plus buyer fee; seller receives price minus seller fee. CEL fees initially split equally between wheel and Treasury; BNB fees initially go to Treasury."
   },
   "treasury": {
     "assetsNeverNetAcrossCurrencies": true,
@@ -514,27 +532,6 @@
     "calibration": "With the launch rules the model reproduces feeByQuality(0..3) exactly (19.29 / 38.57 / 77.14 / 154.28 CELERY)",
     "nullRule": "EV fields are null with evUnavailableReason when the rules config cannot support the model"
   },
-  "arena": {
-    "tierMinXp": [
-      600,
-      960,
-      1020,
-      1080
-    ],
-    "entryFeesRaw": [
-      "5000000000000000000",
-      "10000000000000000000",
-      "15000000000000000000",
-      "20000000000000000000"
-    ],
-    "win": "Two f stakes: winner credit1.6f, pool0.4f",
-    "draw": "Each receives0.8f credit, pool0.4f",
-    "refund": "Cancellation or timeout returns full f per participant as credit",
-    "burn": "none",
-    "negativeExpectedCash": "1.6*f*p-f; cash break-even p=62.5%; no promised rank reward",
-    "curve": "Each qualified tier uses weights n..1; unit=floor((pot-bounty)/W), W=n(n+1)/2; remaining=unit*W, tail rolls same-tier",
-    "qualification": "total20games/10opponents and final-tier10games/6opponents; tier changes can remove qualification; minimum20 per tier"
-  },
   "recycle": {
     "baseBps": 7000,
     "middleBps": 5000,
@@ -590,5 +587,11 @@
   "parameterSnapshot": "Values and formulas are initial defaults; pending requests and CEL market orders retain their relevant rule and Gateway versions, while daily counters and wheel pool remain live. Celery Gateway and GameAttributes upgrades are administrator trust boundaries.",
   "nativeClaims": {
     "model": "Failed BNB market payouts are held in Treasury claimableNative and withdrawn by the recipient through GameMarket.claimNative(to). Claim invitation rewards separately for free Standard draws."
+  },
+  "ladder": {
+    "stake": "Both 1v1 and 3v3 use ladderTier 0, 1 or 2. Initial stakes are 10, 100 or 1,000 CEL per player per game. Check ladder.status.levels and ladder.quote.terms.stake in raw units. The maximum CEL spend equals stake multiplied by ladderGames.",
+    "fee": "A decisive match sends floor(2 × stake × feeBps / 10000) through Gateway. The rest becomes winner credit. A draw returns both stakes with no CEL fee. A bye preserves the stake and game count.",
+    "keeper": "Entry pays the Keeper once in BNB through Random. Use quoteSettlementFee with the finishLadderSeed(uint256) selector, ladderGames and the entry gas price. Confirm maxKeeperFeeWei. Excess BNB returns immediately. The fee is final even if no match forms.",
+    "settlement": "LadderArena holds only CEL principal and claimable CEL. LadderQueue holds neither asset. Use claimLadder to receive claimable CEL. Winnings do not fund new games automatically."
   }
 }
